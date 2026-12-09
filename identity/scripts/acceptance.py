@@ -284,7 +284,10 @@ def realm_initialized_as_code(c: Ctx):
     pid = attrs["principal_id"]
     expect(pid["permissions"] == {"view": ["admin"], "edit": ["admin"]}, f"principal_id permissions {pid['permissions']}")
     expect(profile.get("unmanagedAttributePolicy") in (None, "DISABLED"), "unmanaged attributes must be disabled")
-    expect(c.boot.get(f"{kc.REALM}/identity-provider/instances") == [], "no identity provider is configured")
+    # No identity provider is configured by the realm as code; RI-1c drill fixtures (fixture-*) are test data.
+    idps = [i["alias"] for i in c.boot.get(f"{kc.REALM}/identity-provider/instances")
+            if not i["alias"].startswith("fixture-")]
+    expect(idps == [], f"no identity provider is configured ({idps})")
     return {"clients": list(kc.APPS), "gate_flows": "absent", "first_broker_login_flow": live["firstBrokerLoginFlow"],
             "realm_version": live["attributes"]["ri.realm.version"], "principal_id_permissions": pid["permissions"],
             "password_policy": live["passwordPolicy"]}
@@ -681,9 +684,13 @@ def bootstrap_retained_for_recovery(c: Ctx):
     status, _, _ = c.boot.call("GET", "master", expect=None)
     expect(status == 200, "bootstrap credentials still work for recovery and maintenance")
     journal = c.ra.journal.records()
-    expect(all(r["via"]["client_id"] == kc.ADMIN_CLIENT_ID for r in journal),
-           "every journaled change was made with the research-admin client")
-    return {"bootstrap": "master realm, maintenance only", "journal_records_via_research_admin": len(journal)}
+    admin_ops = [r for r in journal if not r["operation"].startswith("maintenance.")]
+    expect(all(r["via"]["client_id"] == kc.ADMIN_CLIENT_ID and r["via"]["tool"] == "research-admin" for r in admin_ops),
+           "every journaled account change was made with the research-admin client")
+    maint = [r for r in journal if r["operation"].startswith("maintenance.")]
+    expect(all(r["via"]["tool"] == "ri-identity" for r in maint), "maintenance records come from ri-identity")
+    return {"bootstrap": "master realm, maintenance only", "journal_records_via_research_admin": len(admin_ops),
+            "maintenance_records (RI-1c restore, rotation)": len(maint)}
 
 
 # ============================================================================ research-admin: accounts
@@ -1273,33 +1280,10 @@ def verify_consistent(c: Ctx):
 # ============================================================================ runner
 
 def fingerprint(path: Path) -> str:
-    """Normalized realm configuration (no generated ids, secrets or keys) and its SHA-256."""
-    admin = kc.Admin.bootstrap()
-    _, _, export = admin.call("POST", f"{kc.REALM}/partial-export?exportClients=true&exportGroupsAndRoles=true")
-    export["components"].pop("org.keycloak.keys.KeyProvider", None)
-    profile = admin.get(f"{kc.REALM}/users/profile")
-    client = admin.get(f"{kc.REALM}/clients?clientId={kc.ADMIN_CLIENT_ID}")
-    sa_roles = {}
-    if client:
-        sa = admin.get(f"{kc.REALM}/clients/{client[0]['id']}/service-account-user")
-        maps = admin.get(f"{kc.REALM}/users/{sa['id']}/role-mappings")
-        sa_roles = {"realm": sorted(r["name"] for r in maps.get("realmMappings", [])),
-                    "clients": {k: sorted(r["name"] for r in v["mappings"]) for k, v in maps.get("clientMappings", {}).items()}}
-
-    def norm(v):
-        if isinstance(v, dict):
-            return {k: norm(x) for k, x in sorted(v.items())
-                    if k not in ("id", "containerId", "secret", "flowId", "parentFlow",
-                                 "client.secret.creation.time", "createdTimestamp")}
-        if isinstance(v, list):
-            items = [norm(x) for x in v]
-            return sorted(items, key=lambda x: json.dumps(x, sort_keys=True))
-        return v
-
-    doc = {"realm": norm(export), "user_profile": norm(profile), "admin_service_account_roles": sa_roles}
-    text = json.dumps(doc, indent=1, sort_keys=True)
-    path.write_text(text + "\n")
-    return hashlib.sha256(text.encode()).hexdigest()
+    """Normalized realm configuration (no generated ids, secrets or keys) and its SHA-256 (kc.realm_fingerprint)."""
+    doc, digest = kc.realm_fingerprint(kc.Admin.bootstrap())
+    path.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    return digest
 
 
 def main() -> int:

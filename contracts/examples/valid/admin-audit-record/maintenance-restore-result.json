@@ -1,0 +1,29 @@
+{
+  "seq": 205,
+  "record_id": "ar_77777777777777777777777777777777",
+  "op_id": "op_88888888888888888888888888888888",
+  "phase": "result",
+  "recorded_at": "2026-12-09T20:30:00.000Z",
+  "operation": "maintenance.restore",
+  "actor": {
+    "kind": "operator",
+    "name": "alice-admin"
+  },
+  "via": {
+    "tool": "ri-identity",
+    "client_id": "ri-bootstrap-admin-client",
+    "os_user": "operator",
+    "host": "dgx"
+  },
+  "target": {},
+  "detail": {
+    "backup_id": "idb-20261209T201500Z-dev-3f2a1c",
+    "manifest_sha256": "abababababababababababababababababababababababababababababababab",
+    "source_instance_id": "ii_11111111111111111111111111111111",
+    "journal_checkpoint_seq": 204,
+    "sessions_invalidated": true,
+    "admin_client_rotated": true
+  },
+  "prev_sha256": "abababababababababababababababababababababababababababababababab",
+  "outcome": "succeeded"
+}

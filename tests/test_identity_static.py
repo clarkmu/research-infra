@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import random
 import subprocess
 import sys
@@ -230,6 +231,27 @@ class OperatorScript(unittest.TestCase):
             res = self.run_with("".join(f"{k}={v}\n" for k, v in env.items()))
             self.assertNotEqual(res.returncode, 0, label)
             self.assertIn("ri-identity:", res.stderr, label)
+
+    def test_upgrade_overrides_pinned_by_digest(self):
+        files = sorted((IDENTITY / "upgrade").glob("*.yaml"))
+        self.assertTrue(files)
+        for f in files:
+            images = re.findall(r"image:\s*(\S+)", f.read_text())
+            self.assertTrue(images, f.name)
+            for img in images:
+                self.assertRegex(img, r"^quay\.io/keycloak/keycloak:[0-9.]+@sha256:[0-9a-f]{64}$", f.name)
+
+    def test_compose_override_refused_outside_acceptance(self):
+        good = {"RI_ENVIRONMENT": "dev", "RI_STATE_ROOT": "/tmp/ri-x", "RI_IDENTITY_PROJECT": "ri-dev-identity",
+                "RI_IDENTITY_HTTP_PORT": "8480", "RI_IDENTITY_COMPOSE_OVERRIDE": "upgrade/keycloak-26.7.5.yaml"}
+        res = self.run_with("".join(f"{k}={v}\n" for k, v in good.items()))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("allowed only in the acceptance environment", res.stderr)
+        acc = dict(good, RI_ENVIRONMENT="acceptance", RI_IDENTITY_PROJECT="ri-acc-identity",
+                   RI_IDENTITY_COMPOSE_OVERRIDE="../compose.yaml")
+        res = self.run_with("".join(f"{k}={v}\n" for k, v in acc.items()))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("RI_IDENTITY_COMPOSE_OVERRIDE", res.stderr)
 
     def test_research_admin_wrapper_refuses_bad_env(self):
         with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:

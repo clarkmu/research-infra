@@ -15,8 +15,9 @@ operation; ``research-admin verify`` reports it. Records follow contract
 Integrity: each record carries ``prev_sha256``, the SHA-256 of the previous line, and a
 contiguous ``seq``. Editing, inserting or deleting a line in the middle breaks the chain; this
 is tamper-evident against accidents and casual edits, NOT against someone with write access who
-rewrites the file from the edited point onwards or truncates its tail. There is no rotation or
-retention policy yet (small volumes, A-06); backups arrive with RI-1c.
+rewrites the file from the edited point onwards or truncates its tail. There is no automatic rotation
+(small volumes, A-06); RI-1c adds backups, external checkpoints (checkpoint()) and a retention policy
+(identity/README.md "Backup and recovery").
 """
 from __future__ import annotations
 
@@ -134,8 +135,11 @@ class Journal:
             except OSError as exc:
                 if exc.errno not in (errno.EAGAIN, errno.EACCES) or time.monotonic() > deadline:
                     os.close(fd)
-                    raise Busy("another research-admin operation holds the journal lock "
-                               f"({self.lock_path}); retry when it has finished") from None
+                    holder = self.maintenance()
+                    what = (f"a maintenance operation ({holder.get('operation', '?')}, pid {holder.get('pid', '?')}, "
+                            f"since {holder.get('started_at', '?')}) holds" if holder
+                            else "another research-admin operation holds")
+                    raise Busy(f"{what} the journal lock ({self.lock_path}); retry when it has finished") from None
                 time.sleep(0.1)
         self._lock_fd = fd
         try:
@@ -144,6 +148,36 @@ class Journal:
             self._lock_fd = None
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+    # ----------------------------------------------------------------------- maintenance marker
+    # Informational only (RI-1c): the lock itself is the flock above, which the kernel releases when
+    # its holder dies. The marker tells a blocked administrator WHY the lock is busy; a marker whose
+    # pid is gone is stale (an interrupted backup) and is reported, never trusted.
+    @property
+    def marker_path(self) -> Path:
+        return self.dir / "maintenance.json"
+
+    def maintenance(self) -> dict | None:
+        try:
+            return json.loads(self.marker_path.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def set_maintenance(self, operation: str) -> dict | None:
+        """Write the marker (under the lock). Returns a previous, stale marker if one was left behind."""
+        if self._lock_fd is None:
+            raise JournalError("the maintenance marker requires the journal lock")
+        stale = self.maintenance()
+        tmp = self.marker_path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"operation": operation, "pid": os.getpid(), "started_at": now()}, f)
+        os.replace(tmp, self.marker_path)
+        return stale
+
+    def clear_maintenance(self):
+        with contextlib.suppress(FileNotFoundError):
+            self.marker_path.unlink()
 
     # ----------------------------------------------------------------------- writing
     def _append(self, record: dict) -> dict:
@@ -245,6 +279,60 @@ class Journal:
             entry = ops.setdefault(rec["op_id"], {"intent": None, "result": None})
             entry[rec["phase"]] = rec
         return ops
+
+    def checkpoint(self) -> dict:
+        """Position and integrity checkpoint of the journal: record count, last seq and the SHA-256
+        of the last line (the prev_sha256 the next record will carry). Retained outside the
+        journal's trust boundary, it lets a later check detect truncation or a rewrite of
+        everything up to that point, which the hash chain alone cannot (L-13)."""
+        if not self.path.exists() or self.path.stat().st_size == 0:
+            return {"records": 0, "last_seq": 0, "terminal_sha256": GENESIS}
+        records, last = 0, None
+        with open(self.path, "rb") as f:
+            for raw in f:
+                records += 1
+                last = raw
+        if not last.endswith(b"\n"):
+            raise JournalError(f"{self.path}: incomplete final line (interrupted write)")
+        line = last.rstrip(b"\n")
+        return {"records": records, "last_seq": json.loads(line)["seq"],
+                "terminal_sha256": hashlib.sha256(line).hexdigest()}
+
+    def check_checkpoint(self, cp: dict) -> list[str]:
+        """Problems if the journal no longer contains the checkpointed prefix unchanged."""
+        if cp["last_seq"] == 0:
+            return []
+        with open(self.path, "rb") as f:
+            for raw in f:
+                line = raw.rstrip(b"\n")
+                try:
+                    seq = json.loads(line).get("seq")
+                except ValueError:
+                    continue
+                if seq == cp["last_seq"]:
+                    if hashlib.sha256(line).hexdigest() != cp["terminal_sha256"]:
+                        return [f"record seq {seq} differs from the checkpoint (journal rewritten)"]
+                    return []
+        return [f"record seq {cp['last_seq']} of the checkpoint is missing (journal truncated or replaced)"]
+
+    def outbox_problems(self) -> list[str]:
+        problems = []
+        if not self.outbox.exists():
+            return problems
+        data = self.outbox.read_bytes()
+        if data and not data.endswith(b"\n"):
+            problems.append(f"{self.outbox}: incomplete final line (interrupted write)")
+        ids = []
+        for n, line in enumerate(data.split(b"\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                ids.append(json.loads(line)["event_id"])
+            except (ValueError, KeyError, TypeError):
+                problems.append(f"{self.outbox}:{n}: unreadable event")
+        if len(ids) != len(set(ids)):
+            problems.append(f"{self.outbox}: duplicate event_id")
+        return problems
 
     def interrupted(self) -> list[dict]:
         return [o["intent"] for o in self.operations().values() if o["intent"] and not o["result"]]

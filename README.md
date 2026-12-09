@@ -10,16 +10,16 @@ No FUSE, no per-user POSIX ACLs, no orchestration system.
 
 ## Current status
 
-**RI-0 (foundation and contracts), RI-1a (development identity service) and RI-1b (account administration) are complete.** A development Keycloak runs on `127.0.0.1:8480` with synthetic accounts and synthetic clients only, administered with `identity/bin/research-admin`. Neither application has been integrated or changed.
+**RI-0 (foundation and contracts), RI-1a (development identity service), RI-1b (account administration) and RI-1c (identity backup, recovery and upgrade validation) are complete.** A development Keycloak runs on `127.0.0.1:8480` with synthetic accounts and synthetic clients only, administered with `identity/bin/research-admin`. Neither application has been integrated or changed.
 
 | Area | State |
 |---|---|
 | Architecture, boundaries, authority | `docs/ARCHITECTURE.md` (proposed) |
 | Contracts | 19 JSON Schemas, 2 OpenAPI documents, 71 examples; validated offline (`scripts/test.sh`) |
-| Identity (RI-1a, RI-1b) | Keycloak + PostgreSQL dev deployment, realm as code; `research-admin` CLI with a least-privilege admin client and an audit journal; relying-party authorization client `clients/oidc_rp.py`; live acceptance tests (`identity/README.md`) |
+| Identity (RI-1a, RI-1b, RI-1c) | Keycloak + PostgreSQL dev deployment, realm as code; `research-admin` CLI with a least-privilege admin client and an audit journal; relying-party authorization client `clients/oidc_rp.py`; backup, verification, restore and upgrade procedure with recovery and upgrade drills; live acceptance tests (`identity/README.md`) |
 | Storage configuration | Explicit storage modes, fail-closed rules, 3 environment examples (`docs/STORAGE-CONFIGURATION.md`, `deploy/env/`) |
 | Spike findings | Tracked requirements SF-01 to SF-17 (`docs/SPIKE-FINDINGS.md`); none implemented |
-| Roadmap | `docs/ROADMAP.md`. **Next: RI-1c, identity backup, restore and upgrade drill.** RI-2, the host propagation test, needs an operator with sudo and gates RI-5. |
+| Roadmap | `docs/ROADMAP.md`. **Next: RI-2, the host propagation test**; it needs an operator with sudo and gates RI-5. |
 | Deployment and rollback | `docs/DEPLOYMENT-AND-ROLLBACK.md` (plan) |
 | Decisions and open questions | `docs/DECISIONS.md` |
 
@@ -72,6 +72,7 @@ scripts/test.sh                                      # contracts + unit tests (o
 scripts/storage_config.py deploy/env/dev-isolated.env.example
 scripts/production-snapshot.sh > before.txt           # read-only; diff after each assignment
 identity/bin/ri-identity up | status | test | down    # dev identity service (infrastructure tests)
+identity/bin/ri-identity backup create | verify | list # identity backups (RI-1c); restore into a new environment
 identity/bin/research-admin list | show | create ...  # account administration
 ```
 

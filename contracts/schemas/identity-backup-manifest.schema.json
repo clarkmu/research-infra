@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/identity-backup-manifest.schema.json",
+  "title": "Identity backup manifest",
+  "description": "manifest.json of one identity backup (RI-1c, written by 'ri-identity backup create'). PostgreSQL (pg_dump custom format) is the authoritative recovery source; the realm export is supplementary (secrets masked, no users). The manifest records versions, the administrative journal and outbox checkpoints captured under the administrative lock, the consistency method actually used, and a SHA-256 for every component. It never contains secrets. Checksums detect missing, truncated or corrupted components; they are not authentication: someone able to rewrite the backup can rewrite the manifest too, which only an independently retained checkpoint (manifest_sha256, journal terminal hash) detects.",
+  "type": "object",
+  "required": ["format", "format_version", "backup_id", "status", "created_at", "completed_at", "source", "realm",
+               "software", "database", "journal", "outbox", "consistency", "secrets", "components"],
+  "properties": {
+    "format": {"const": "research-infra.identity-backup"},
+    "format_version": {"const": 1},
+    "backup_id": {"type": "string", "pattern": "^idb-[0-9]{8}T[0-9]{6}Z-[a-z0-9-]{1,40}-[0-9a-f]{6}$"},
+    "status": {"description": "Only 'complete' is ever written to a published backup; staging directories (.staging-*) are never complete.", "const": "complete"},
+    "label": {"type": "string", "maxLength": 200},
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "completed_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "source": {
+      "type": "object",
+      "required": ["environment", "project", "instance_id", "issuer", "state_root", "host"],
+      "properties": {
+        "environment": {"enum": ["dev", "acceptance", "production"]},
+        "project": {"type": "string", "pattern": "^ri-[a-z0-9-]{2,40}$"},
+        "instance_id": {"type": "string", "pattern": "^ii_[0-9a-f]{32}$"},
+        "issuer": {"type": "string", "maxLength": 300},
+        "state_root": {"type": "string", "pattern": "^/"},
+        "host": {"type": "string", "maxLength": 255},
+        "restored_from": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "realm": {
+      "type": "object",
+      "required": ["name", "config_version", "fingerprint_sha256"],
+      "properties": {
+        "name": {"type": "string"},
+        "config_version": {"type": "string", "pattern": "^[0-9]+$"},
+        "fingerprint_sha256": {"$ref": "#/$defs/sha256"}
+      },
+      "additionalProperties": false
+    },
+    "software": {
+      "type": "object",
+      "required": ["keycloak", "postgres", "tool"],
+      "properties": {
+        "keycloak": {"$ref": "#/$defs/image_version"},
+        "postgres": {"$ref": "#/$defs/image_version"},
+        "tool": {
+          "type": "object",
+          "required": ["git_commit", "git_dirty"],
+          "properties": {"git_commit": {"type": "string"}, "git_dirty": {"type": "boolean"}},
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "database": {
+      "description": "Compatibility information: a dump restores only into the same PostgreSQL major version and the same Keycloak version (upgrade after restoring, never during).",
+      "type": "object",
+      "required": ["name", "dump_format", "server_version_num", "changelog_entries", "changelog_last_id", "migration_model"],
+      "properties": {
+        "name": {"type": "string"},
+        "dump_format": {"const": "pg_dump-custom"},
+        "server_version_num": {"type": "integer"},
+        "changelog_entries": {"type": "integer", "minimum": 1},
+        "changelog_last_id": {"type": "string"},
+        "migration_model": {"type": "string"},
+        "realm_users": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "journal": {
+      "type": "object",
+      "required": ["records", "last_seq", "terminal_sha256", "interrupted_operations", "accepted_interrupted_operations"],
+      "properties": {
+        "records": {"type": "integer", "minimum": 0},
+        "last_seq": {"type": "integer", "minimum": 0},
+        "terminal_sha256": {"description": "SHA-256 of the last journal line (the next record's prev_sha256); 64 zeros when empty.", "$ref": "#/$defs/sha256"},
+        "interrupted_operations": {"type": "array", "items": {"type": "string", "pattern": "^op_[0-9a-f]{32}$"}},
+        "accepted_interrupted_operations": {"description": "Interrupted operations the operator explicitly accepted into this checkpoint (--accept-interrupted).", "type": "array", "items": {"type": "string", "pattern": "^op_[0-9a-f]{32}$"}}
+      },
+      "additionalProperties": false
+    },
+    "outbox": {
+      "type": "object",
+      "required": ["events", "last_event_id", "delivery"],
+      "properties": {
+        "events": {"type": "integer", "minimum": 0},
+        "last_event_id": {"type": ["string", "null"]},
+        "delivery": {
+          "description": "Consumer positions. RI-1c: no delivery mechanism or consumer exists, so nothing is acknowledged.",
+          "type": "object",
+          "required": ["consumers"],
+          "properties": {"consumers": {"type": "array"}, "note": {"type": "string"}},
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "consistency": {
+      "type": "object",
+      "required": ["method", "administrative", "postgres_snapshot", "runtime_state", "window_start", "window_end",
+                   "admin_events_in_window", "user_events_in_window", "realm_fingerprint_stable"],
+      "properties": {
+        "method": {"enum": ["online-locked", "keycloak-stopped"]},
+        "administrative": {"type": "string"},
+        "postgres_snapshot": {"type": "string"},
+        "runtime_state": {"type": "string"},
+        "window_start": {"$ref": "common.schema.json#/$defs/timestamp"},
+        "window_end": {"$ref": "common.schema.json#/$defs/timestamp"},
+        "admin_events_in_window": {"const": 0},
+        "user_events_in_window": {"type": "integer", "minimum": 0},
+        "realm_fingerprint_stable": {"const": true},
+        "stale_maintenance_marker": {"type": ["object", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "type": "object",
+      "required": ["included"],
+      "properties": {
+        "included": {"type": "boolean"},
+        "method": {"const": "gpg-public-key"},
+        "recipient_fingerprint": {"type": "string", "pattern": "^[0-9A-F]{40}$"},
+        "files": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9._-]+$"}}
+      },
+      "if": {"properties": {"included": {"const": true}}},
+      "then": {"required": ["method", "recipient_fingerprint", "files"]},
+      "additionalProperties": false
+    },
+    "components": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["path", "role", "bytes", "sha256"],
+        "properties": {
+          "path": {"type": "string", "pattern": "^(postgres|realm|audit|outbox|secrets)/[a-z0-9._-]+$"},
+          "role": {"enum": ["postgres_dump", "realm_export", "journal", "outbox", "secrets_bundle"]},
+          "bytes": {"type": "integer", "minimum": 0},
+          "sha256": {"$ref": "#/$defs/sha256"}
+        },
+        "additionalProperties": false
+      },
+      "allOf": [
+        {"contains": {"properties": {"role": {"const": "postgres_dump"}}}},
+        {"contains": {"properties": {"role": {"const": "journal"}}}},
+        {"contains": {"properties": {"role": {"const": "outbox"}}}},
+        {"contains": {"properties": {"role": {"const": "realm_export"}}}}
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "image_version": {
+      "type": "object",
+      "required": ["version", "image"],
+      "properties": {
+        "version": {"type": "string"},
+        "image": {"description": "Pinned image reference (name@sha256:digest).", "type": "string", "pattern": "@sha256:[0-9a-f]{64}$"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

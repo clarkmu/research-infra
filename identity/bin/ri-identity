@@ -23,6 +23,11 @@
 #               that holds accounts other than synthetic ones (synth-*, t-*).
 #   measure     print image sizes, state size and container memory
 #   destroy     down, then delete $RI_STATE_ROOT/identity (asks for confirmation; --yes to skip)
+#   backup create|verify|list|checkpoint ...   identity backup (RI-1c): PostgreSQL dump, realm export,
+#               audit journal and outbox captured under the administrative lock, with a manifest
+#               (identity/scripts/backup.py --help; runbook identity/README.md "Backup and recovery")
+#   restore DIR --confirm-destination PROJECT   restore a verified backup into THIS (empty) environment
+#   journal-checkpoint [--out FILE]   journal position and terminal hash, for independent retention
 #   compose ... any other 'docker compose' command on this project
 #
 # The env file defaults to $RI_ENV_FILE, then ~/.config/research-infra/dev.env.
@@ -71,9 +76,19 @@ PGDIR="$STATE/postgres"
 BASE_URL="http://127.0.0.1:$PORT"
 export RI_ENV_FILE="$ENV_FILE" RI_IDENTITY_STATE="$STATE" RI_IDENTITY_URL="$BASE_URL"
 
+# Optional Compose override, acceptance only (RI-1c upgrade drill: an older pinned Keycloak image).
+OVERRIDE="${ENV[RI_IDENTITY_COMPOSE_OVERRIDE]:-}"
+COMPOSE_FILES=(-f "$HERE/compose.yaml")
+if [[ -n "$OVERRIDE" ]]; then
+  [[ "$RI_ENVIRONMENT" == acceptance ]] || die "RI_IDENTITY_COMPOSE_OVERRIDE is allowed only in the acceptance environment"
+  [[ "$OVERRIDE" =~ ^upgrade/[a-z0-9.-]+\.yaml$ && -f "$HERE/$OVERRIDE" ]] \
+    || die "RI_IDENTITY_COMPOSE_OVERRIDE must name a file identity/upgrade/*.yaml (got '$OVERRIDE')"
+  COMPOSE_FILES+=(-f "$HERE/$OVERRIDE")
+fi
+
 compose() {
   RI_IDENTITY_DB_UID="$(stat -c %u "$PGDIR")" RI_IDENTITY_DB_GID="$(stat -c %g "$PGDIR")" \
-    docker compose --env-file "$ENV_FILE" --project-directory "$HERE" -f "$HERE/compose.yaml" "$@"
+    docker compose --env-file "$ENV_FILE" --project-directory "$HERE" "${COMPOSE_FILES[@]}" "$@"
 }
 
 gen() { python3 -c 'import secrets; print(secrets.token_urlsafe(32))'; }
@@ -163,6 +178,9 @@ case "$CMD" in
       echo "deleted $STATE"
     fi
     ;;
+  backup|restore|journal-checkpoint)
+    [[ -d "$PGDIR" ]] || (umask 077; mkdir -p "$PGDIR")  # compose needs the owner of the database directory
+    exec python3 -I "$HERE/scripts/backup.py" "$CMD" "$@" ;;
   compose) compose "$@" ;;
   *) die "unknown command '$CMD' (try --help)" ;;
 esac

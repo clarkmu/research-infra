@@ -2,13 +2,24 @@
 
 ## State (2026-12-09)
 
-**RI-0, RI-1a and RI-1b are complete:** the independent development identity service runs with account administration, and nothing uses it yet.
+**RI-0, RI-1a, RI-1b and RI-1c are complete:** the independent development identity service runs with account administration, and it can be backed up, verified, restored into a new environment and upgraded with a rehearsed rollback. Nothing uses it yet.
 
 - `identity/`: Keycloak 26.8.2 + PostgreSQL 17.12 (pinned digests, arm64), Compose project `ri-dev-identity`, `127.0.0.1:8480` only, state under the dev `RI_STATE_ROOT` (`~/.local/state/research-infra/dev/state`, D-29), realm `research` as code, two **synthetic** clients (`spark-chat-test`, `jupyterhub-test`, code + PKCE S256), admin-only immutable `principal_id`, eight synthetic accounts. Runbook: `identity/README.md`.
 - **RI-1b:** `identity/bin/research-admin` (account administration, JSON output, journaled), least-privilege client `research-admin` (D-35), relying-party authorization `clients/oidc_rp.py` replacing the Keycloak gate (D-34), explicit-only external linking (D-38), audit journal and event outbox under `$RI_STATE_ROOT/identity/` (D-36, D-40), realm migrations with `ri-identity configure` (D-37). The dev realm was migrated in place to realm version 2 and its eight RI-1a accounts reconciled (`adopt`), with unchanged Keycloak ids and `principal_id`s.
 - **Disposable acceptance environment** `ri-acc-identity` (port 8481, `~/.config/research-infra/acc-identity.env`) for destructive tests (D-41).
 - **Running now:** `ri-dev-identity-keycloak` and `ri-dev-identity-postgres` (healthy, `restart: unless-stopped`). Stop with `identity/bin/ri-identity down`; remove everything with `identity/bin/ri-identity destroy`.
 - Spark Chat V2 (`c07675bf`) and JupyterHub (`ae1db25f`) were not modified; their containers, units and configuration hashes are unchanged (production snapshot diff shows only the two new `ri-dev-identity-*` containers).
+
+- **RI-1c:** `ri-identity backup create|verify|list|checkpoint`, `restore`, `journal-checkpoint` (`identity/scripts/backup.py`, contract `identity-backup-manifest`, D-42 to D-46); online consistency under the shared administrative lock with admin-change detection; restore into empty environments only, with credential recovery, session invalidation and journaled rotation; upgrade procedure with rollback by restore; retention policy (written, not automated). FGAP v2 investigated in a disposable realm (D-47, **proposed, not applied**). Dev backup: see "Development backup" below.
+
+**Evidence (RI-1c)** (reports in `~/code/agent-reports/research-infra/RI-1c-evidence/`):
+- `scripts/test.sh`: unit tests now include 24 offline backup/journal tests (verification failure modes, checkpoints, lock marker, backup-root policy) and override pinning/refusal checks.
+- `recovery_drill.py`: **52/52 PASS** live on disposable `ri-acc-ri1c-*` environments: lock shared with research-admin (waits; exit 5 after 30 s naming the backup); direct admin API change in the window → backup refused, lock released; SIGKILL → staging never valid, lock released, stale marker reported; `--quiesce stop-keycloak`; 15 tamper cases detected (including a consistent attacker rewrite caught only by the independent checkpoint); 6 restore refusals (populated, dev, confirmation, incompatible image, corrupted, backup root); restore with identical state (ids, `principal_id`s, roles, links, credentials, required actions, policy, fingerprint, signing keys), real logins for every account type, temporary password, explicit external link after re-pointing, admin recovery (source credentials rejected), rotation, and the full 27-check live suite on the restored environment; runtime-state diagnosis; interrupted operations and torn journal/outbox lines refused and never repaired; nothing sensitive in Git, manifests, exports, logs or reports.
+- **Runtime state after restore (measured):** sessions are persisted in the database and the signing keys are restored, so without invalidation a pre-backup refresh token and SSO cookie still work and old access tokens validate; refresh tokens from after the checkpoint fail; lockouts are restored. The default invalidation (logout-all + not-before) ends them; access tokens still validate locally until expiry (≤ 300 s, L-10). Offline tokens are not offered.
+- `upgrade_drill.py`: **9/9 PASS**: Keycloak 26.7.5 → 26.8.2 (pinned arm64 digests) in a disposable environment with real database migration (27 Liquibase changesets, 23.6 s to configured), `configure` repeatable (0 changes on the second run), identity state identical, logins, administration and the 27-check suite pass after the upgrade; rollback by restoring the pre-upgrade backup into a 26.7.5 environment (39 s, identical state); cross-version restore refused. Finding: on 26.7.5 the admin client can read client secrets (403 on 26.8.2), so a rollback weakens least privilege.
+- **Development backup** (online, no interruption, lock held 0.94 s): `idb-20261209T202552Z-dev-242800` in `~/.local/state/research-infra/dev/backups/` (538 KB; journal 204 records, outbox 25 events), deep-verified and checked against its independent checkpoint `~/.local/state/research-infra/dev/backup-checkpoints/ri1c-dev-initial.checkpoint.json` (same host: **not** externally protected). Restored into a disposable environment: state identical to live dev, 27/27 live checks. No secrets bundle (no operator gpg key yet): a restore regenerates the external secrets.
+- `fgap_poc.py`: **6/6** (L-12 reproduced; with admin permissions enabled the current client can no longer delegate `manage-users` and every CLI operation works; a candidate client without `manage-users` runs every operation and is refused 9 escalation probes; residual: delete users, edit attributes).
+- Measurements (synthetic dataset, 10 accounts, 64 journal records, 20 events, 237 Liquibase changesets): backup 1.1 s with the lock held 1.0 s (dump 0.16 s), 439 KB (dump 294 KB, export 87 KB, journal 46 KB); `--quiesce` 9.1 s with Keycloak unavailable; deep verify 0.5 s; restore 40 s end to end (database 6 s, Keycloak healthy at 37 s), Keycloak peak 596 MiB, PostgreSQL 42 MiB; upgrade 23.6 s (Keycloak peak 559 MiB); rollback restore 39 s. Small synthetic fixture only: no production-scale extrapolation.
 
 **Evidence (RI-1b):**
 - `scripts/test.sh`: 19 schemas, 71 examples, 25 OpenAPI operations OK; 89 unit tests OK (including 35 research-admin tests against an in-memory admin API fake).
@@ -23,15 +34,19 @@
 
 ## Next
 
-**RI-1c: identity backup, restore and upgrade drill** (`docs/ROADMAP.md`), including the audit journal and the `research-admin` secret.
-
-In parallel, if the operator is available: **RI-2, the host-level propagation test**. It needs sudo, and it gates RI-5.
+**RI-2: the host-level propagation test** (`docs/ROADMAP.md`). It needs an operator with sudo, and it gates RI-5. Not started.
 
 ## Decisions waiting for the operator
 
+From RI-1c:
+- D-47 / Q-23: enable admin permissions v2 in the dev realm (closes L-12 delegation), optionally with the narrower candidate client;
+- D-43: accept the online consistency model (runtime state not quiesced; master-realm-only changes not detected), or require `--quiesce stop-keycloak` windows;
+- D-45 / Q-22: retention policy and an off-host location for backups and independent checkpoints (today same host, same disk);
+- whether to keep the dev backup root `~/.local/state/research-infra/dev/backups` (added to `dev.env`).
+
 From RI-1b (adopted, for review):
 - D-35 and L-12: the admin client's `manage-users` can delegate user-administration roles to a research user;
-- D-36 / L-13: journal integrity, retention and off-host copy (Q-22); L-11 shared admin client, self-asserted actor;
+- D-36 / L-13: journal integrity (independent checkpoint added in RI-1c), off-host copy (Q-22); L-11 shared admin client, self-asserted actor;
 - Q-20: remote administration before TLS; Q-21: a distinct `external-collaborator` account type.
 
 Resolved by RI-1b: Q-17 (relying-party check, D-34), Q-18 (values kept, temporary passwords, D-33/D-39), Q-19 (journal location, D-36).

@@ -20,7 +20,11 @@ differs, printing each change. 'ri-identity up' runs it after the service is hea
    exactly the realm-management roles in ADMIN_ROLES, as both scope mappings and service-account
    role mappings; default client scopes exactly ADMIN_SCOPES; no realm roles; 120 s tokens.
 3. Its secret in $RI_STATE_ROOT/identity/secrets/research-admin.env (0600), verified by a token
-   request. 'rotate' regenerates it (bootstrap only: the admin client cannot manage clients).
+   request. 'rotate' regenerates it (bootstrap only: the admin client cannot manage clients) and,
+   since RI-1c, journals maintenance.admin_client_rotate.
+
+Since RI-1c every mutating action holds the administrative journal lock (shared with research-admin
+and the backup checkpoint).
 """
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import kc  # noqa: E402
+import journal as jn  # noqa: E402
 
 REALM_FILE = HERE.parent / "realm" / "research-realm.json"
 REALM_VERSION = "2"
@@ -167,6 +172,11 @@ def admin_client(a: kc.Admin) -> dict:
         a.call("DELETE", f"{R}/clients/{cid}/default-client-scopes/{scopes[name]}")
         change(f"default scope {name} removed")
     for name in sorted(set(ADMIN_SCOPES) - live):
+        if name not in scopes:
+            # kc-admin-api exists from Keycloak 26.8.2 (admin API audience); older versions (the RI-1c
+            # upgrade drill's source) neither have nor need it. Reported, never invented.
+            print(f"  note: client scope {name} does not exist in this Keycloak version; not assigned")
+            continue
         a.call("PUT", f"{R}/clients/{cid}/default-client-scopes/{scopes[name]}")
         change(f"default scope {name} added")
     for s in a.get(f"{R}/clients/{cid}/optional-client-scopes"):
@@ -251,19 +261,48 @@ def provision(a: kc.Admin, client: dict):
         raise SystemExit("research-admin client cannot obtain a token with the provisioned secret")
 
 
-def rotate(a: kc.Admin):
+def maintenance_via(a: kc.Admin) -> dict:
+    import pwd
+    import socket
+    return {"tool": "ri-identity", "client_id": a.client_id, "os_user": pwd.getpwuid(os.getuid()).pw_name,
+            "host": socket.gethostname()}
+
+
+def operator() -> dict:
+    import pwd
+    name = os.environ.get("RI_ADMIN_OPERATOR") or os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+    return {"kind": "operator", "name": name[:128]}
+
+
+def rotate(a: kc.Admin, journal: jn.Journal | None = None, reason: str = "operator request") -> dict:
+    """Regenerate the research-admin secret. Journaled (maintenance.admin_client_rotate) when a journal
+    is given; the caller holds its lock. Never prints or journals a secret."""
     client = a.get(f"{kc.REALM}/clients?clientId={q(kc.ADMIN_CLIENT_ID)}")
     if not client:
         raise SystemExit("research-admin client does not exist; run: identity/bin/ri-identity configure")
+    op = dict(op_id=jn.new_id("op"), operation="maintenance.admin_client_rotate", actor=operator(),
+              via=maintenance_via(a), target={})
+    if journal:
+        journal.intent(detail={"reason": reason[:500]}, **op)
     old = kc.read_secret_env(secret_path()).get("RI_ADMIN_CLIENT_SECRET") if secret_path().exists() else None
-    value = a.call("POST", f"{kc.REALM}/clients/{client[0]['id']}/client-secret")[2]["value"]
-    write_secret(value, "rotated")
-    ok_new = token_works(value)
-    ok_old = token_works(old) if old else False
+    try:
+        value = a.call("POST", f"{kc.REALM}/clients/{client[0]['id']}/client-secret")[2]["value"]
+        write_secret(value, "rotated")
+        ok_new = token_works(value)
+        ok_old = token_works(old) if old else False
+    except BaseException as exc:
+        if journal:
+            journal.result(outcome="failed", error={"code": "internal", "message": f"{type(exc).__name__}"[:500]},
+                           **op)
+        raise
+    result = {"new_secret_works": ok_new, "previous_secret_rejected": not ok_old, "reason": reason[:500]}
+    if journal:
+        journal.result(outcome="succeeded" if ok_new and not ok_old else "failed", detail=result, **op)
     print(f"rotated: new secret works={ok_new}; previous secret works={ok_old}; "
           f"tokens already issued stay valid until they expire ({ADMIN_ATTRIBUTES['access.token.lifespan']} s)")
     if not ok_new or ok_old:
         raise SystemExit("rotation not effective")
+    return result
 
 
 def status(a: kc.Admin):
@@ -298,15 +337,27 @@ def main() -> int:
     a = kc.Admin.bootstrap()
     if args.action == "status":
         return status(a)
-    if args.action == "rotate":
-        rotate(a)
-        return 0
+    # Mutations hold the administrative journal lock (RI-1c): a backup checkpoint never interleaves
+    # with a migration or a secret rotation, and vice versa.
+    journal = jn.Journal(kc.state_dir())
+    try:
+        with journal.locked():
+            if args.action == "rotate":
+                rotate(a, journal)
+                return 0
+            apply(a)
+    except jn.Busy as exc:
+        raise SystemExit(f"configure: {exc}") from None
+    return 0
+
+
+def apply(a: kc.Admin):
+    """migrate + admin client + provision (the caller holds the journal lock)."""
     print("configure realm 'research' (bootstrap maintenance credentials)")
     migrate(a)
     client = admin_client(a)
     provision(a, client)
     print(f"configure: {len(changes)} change(s); realm version {REALM_VERSION}; research-admin client ready")
-    return 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,104 @@
+{
+  "why": "only completed backups carry a manifest that verifies; staging state is never a recovery checkpoint",
+  "instance": {
+    "format": "research-infra.identity-backup",
+    "format_version": 1,
+    "backup_id": "idb-20261209T201500Z-dev-3f2a1c",
+    "status": "in_progress",
+    "created_at": "2026-12-09T20:15:00.000Z",
+    "completed_at": "2026-12-09T20:15:07.412Z",
+    "source": {
+      "environment": "dev",
+      "project": "ri-dev-identity",
+      "instance_id": "ii_11111111111111111111111111111111",
+      "issuer": "http://127.0.0.1:8480/realms/research",
+      "state_root": "/srv/ri-dev/state",
+      "host": "dgx",
+      "restored_from": null
+    },
+    "realm": {
+      "name": "research",
+      "config_version": "2",
+      "fingerprint_sha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "software": {
+      "keycloak": {
+        "version": "26.8.2",
+        "image": "quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43"
+      },
+      "postgres": {
+        "version": "17.12",
+        "image": "docker.io/library/postgres:17.12-alpine3.25@sha256:6317944d81b1119052f9ebacec92ed738d545f44a543ab7898d083f9591db5e5"
+      },
+      "tool": {
+        "git_commit": "92331bf0c5ae96ceaed48fa38531d6f1594bc7a2",
+        "git_dirty": false
+      }
+    },
+    "database": {
+      "name": "keycloak",
+      "dump_format": "pg_dump-custom",
+      "server_version_num": 170012,
+      "changelog_entries": 400,
+      "changelog_last_id": "26.8.0-example",
+      "migration_model": "26.8.2",
+      "realm_users": 8
+    },
+    "journal": {
+      "records": 204,
+      "last_seq": 204,
+      "terminal_sha256": "abababababababababababababababababababababababababababababababab",
+      "interrupted_operations": [],
+      "accepted_interrupted_operations": []
+    },
+    "outbox": {
+      "events": 25,
+      "last_event_id": "e_55555555555555555555555555555555",
+      "delivery": {
+        "consumers": [],
+        "note": "no delivery mechanism or consumer exists yet (RI-3b)"
+      }
+    },
+    "consistency": {
+      "method": "online-locked",
+      "administrative": "journal lock held; no Keycloak admin events in the window",
+      "postgres_snapshot": "pg_dump single snapshot",
+      "runtime_state": "not quiesced",
+      "window_start": "2026-12-09T20:15:01.000Z",
+      "window_end": "2026-12-09T20:15:05.000Z",
+      "admin_events_in_window": 0,
+      "user_events_in_window": 0,
+      "realm_fingerprint_stable": true,
+      "stale_maintenance_marker": null
+    },
+    "secrets": {
+      "included": false
+    },
+    "components": [
+      {
+        "path": "postgres/keycloak.dump",
+        "role": "postgres_dump",
+        "bytes": 1000,
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      {
+        "path": "realm/research-partial-export.json",
+        "role": "realm_export",
+        "bytes": 100,
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      {
+        "path": "audit/journal.jsonl",
+        "role": "journal",
+        "bytes": 100,
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      {
+        "path": "outbox/events.jsonl",
+        "role": "outbox",
+        "bytes": 100,
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      }
+    ]
+  }
+}

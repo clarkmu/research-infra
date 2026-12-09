@@ -369,6 +369,51 @@ def exchange_code(client_id, client_secret, code, verifier, *, include_verifier=
     return status, json.loads(body)
 
 
+# --------------------------------------------------------------------------- realm fingerprint
+
+# notBefore (realm and client session-revocation time) is set by logout-all, e.g. after a restore: it is
+# revocation state, not configuration (excluded since RI-1c; RI-1a/RI-1b hashes are not comparable).
+VOLATILE_KEYS = ("id", "containerId", "secret", "flowId", "parentFlow", "client.secret.creation.time",
+                 "createdTimestamp", "notBefore")
+
+
+def realm_fingerprint(admin: "Admin") -> tuple[dict, str]:
+    """Normalized realm configuration and its SHA-256 (RI-1a lifecycle test, RI-1c backup/upgrade).
+
+    Source: the admin partial export (clients, roles, groups; secrets masked; NO users), the user
+    profile and the research-admin service account's roles. Excluded as volatile: generated ids,
+    secrets, creation times, session-revocation times (notBefore), and the key provider components
+    (keys are per deployment). Lists are
+    sorted so ordering does not matter. Nothing else is removed."""
+    _, _, export = admin.call("POST", f"{REALM}/partial-export?exportClients=true&exportGroupsAndRoles=true")
+    export["components"].pop("org.keycloak.keys.KeyProvider", None)
+    profile = admin.get(f"{REALM}/users/profile")
+    client = admin.get(f"{REALM}/clients?clientId={ADMIN_CLIENT_ID}")
+    sa_roles = {}
+    if client:
+        sa = admin.get(f"{REALM}/clients/{client[0]['id']}/service-account-user")
+        maps = admin.get(f"{REALM}/users/{sa['id']}/role-mappings")
+        sa_roles = {"realm": sorted(r["name"] for r in maps.get("realmMappings", [])),
+                    "clients": {k: sorted(r["name"] for r in v["mappings"])
+                                for k, v in maps.get("clientMappings", {}).items()}}
+
+    def norm(v):
+        if isinstance(v, dict):
+            return {k: norm(x) for k, x in sorted(v.items()) if k not in VOLATILE_KEYS}
+        if isinstance(v, list):
+            return sorted((norm(x) for x in v), key=lambda x: json.dumps(x, sort_keys=True))
+        return v
+
+    doc = {"realm": norm(export), "user_profile": norm(profile), "admin_service_account_roles": sa_roles}
+    text = json.dumps(doc, indent=1, sort_keys=True)
+    return doc, hashlib.sha256(text.encode()).hexdigest()
+
+
+def partial_export(admin: "Admin") -> dict:
+    """Raw admin partial export of realm research (supplementary backup material)."""
+    return admin.call("POST", f"{REALM}/partial-export?exportClients=true&exportGroupsAndRoles=true")[2]
+
+
 # --------------------------------------------------------------------------- JWT
 
 def jwks():

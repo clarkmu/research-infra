@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.research-infra.invalid/schemas/admin-audit-record.schema.json",
   "title": "Identity administration audit record",
-  "description": "One line of the identity service's administrative audit journal ($RI_STATE_ROOT/identity/audit/journal.jsonl), written by research-admin (RI-1b). Authoritative for WHEN and BY WHOM an administrative change was made (it supplies principal.disabled_at/disabled_by, application-access.granted_at/granted_by and identity-link.created_at/created_by, which Keycloak does not record); Keycloak stays authoritative for the current state. Each operation writes an intent before it changes Keycloak and a result afterwards: an intent without a result is an interrupted operation. prev_sha256 chains each record to the previous line (tamper-evident, not tamper-proof). Never contains passwords, secrets or tokens.",
+  "description": "One line of the identity service's administrative audit journal ($RI_STATE_ROOT/identity/audit/journal.jsonl), written by research-admin (RI-1b). Authoritative for WHEN and BY WHOM an administrative change was made (it supplies principal.disabled_at/disabled_by, application-access.granted_at/granted_by and identity-link.created_at/created_by, which Keycloak does not record); Keycloak stays authoritative for the current state. Each operation writes an intent before it changes Keycloak and a result afterwards: an intent without a result is an interrupted operation. prev_sha256 chains each record to the previous line (tamper-evident, not tamper-proof). Never contains passwords, secrets or tokens. Since RI-1c, maintenance operations (maintenance.restore, maintenance.admin_client_rotate) are journaled by ri-identity in the same chain; their target may be empty.",
   "type": "object",
   "required": [
     "seq",
@@ -57,7 +57,9 @@
         "application_access.revoke",
         "identity_link.link",
         "identity_link.unlink",
-        "principal.test_cleanup_delete"
+        "principal.test_cleanup_delete",
+        "maintenance.restore",
+        "maintenance.admin_client_rotate"
       ]
     },
     "actor": {
@@ -72,7 +74,11 @@
       ],
       "properties": {
         "tool": {
-          "const": "research-admin"
+          "description": "research-admin for account administration; ri-identity for maintenance operations (restore, admin client rotation, RI-1c) run with the bootstrap or recovery credentials.",
+          "enum": [
+            "research-admin",
+            "ri-identity"
+          ]
         },
         "client_id": {
           "type": "string",

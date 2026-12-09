@@ -71,7 +71,9 @@ Split into three small assignments.
 | Rollback | Remove the CLI; Keycloak state is disposable |
 | Exclusions | Importing real Spark Chat or JupyterHub accounts; password hash import |
 
-### RI-1c: Identity backup, restore and upgrade drill (next)
+### RI-1c: Identity backup, restore and upgrade drill. **Done (2026-12-09)**, see result notes
+
+**Result.** `ri-identity backup create|verify|list|checkpoint`, `restore`, `journal-checkpoint` (`identity/scripts/backup.py`, runbook `identity/README.md`): `pg_dump` authoritative backup with journal, outbox and supplementary partial export, versioned manifest (contract `identity-backup-manifest`), staging and atomic publish, independent checkpoint; online consistency model under the shared administrative lock with admin-change detection (D-43); restore into empty isolated environments only, with credential recovery, session invalidation and journaled rotation (D-44); upgrade procedure and rollback by restore (D-46); retention policy (D-45); FGAP v2 investigated (D-47, proposed). Evidence and measurements: `docs/CURRENT-WORK.md`.
 
 **Additions from RI-1b:** back up and restore the audit journal and outbox together with the database (consistency check: `research-admin verify` after restore); rotate the `research-admin` secret as part of the drill; carry `ri.realm.version` through export and restore; decide journal retention and an off-host copy (L-13, Q-22).
 

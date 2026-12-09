@@ -1,0 +1,7 @@
+# RI-1c upgrade drill only (acceptance environment; ri-identity refuses overrides elsewhere).
+# Keycloak 26.7.5, the last release of the previous minor line, pinned by multi-arch index digest
+# (2026-09-30; linux/arm64 manifest sha256:e301e417…8f3905 verified on the DGX Spark, 2026-12-09).
+# Selected with RI_IDENTITY_COMPOSE_OVERRIDE=upgrade/keycloak-26.7.5.yaml in a disposable env file.
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.7.5@sha256:37dbaf6f0722c9ec246335f36e1ef8b2e6cb960f7c27e0d8c615121a3d475a85

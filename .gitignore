@@ -12,3 +12,10 @@ __pycache__/
 .venv/
 # Local state
 var/
+# Identity backup material (RI-1c): never in the repository (backup roots are refused inside it)
+*.dump
+idb-*/
+.staging-idb-*/
+*.tar.gpg
+*partial-export.json
+*.checkpoint.json
