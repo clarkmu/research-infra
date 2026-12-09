@@ -1,0 +1,18 @@
+{
+  "space_id": "project:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+  "kind": "project",
+  "project_id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+  "state": "archived",
+  "archived_at": "2026-12-09T12:00:00Z",
+  "physical": {
+    "storage_id": "51bd3449-0000-4000-8000-000000000000",
+    "relative_root": "projects/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3/files",
+    "identity": {
+      "fsid": "0:35",
+      "handle_type": 19,
+      "handle": "KCcmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
+      "inode": 1048777
+    }
+  },
+  "created_at": "2026-12-09T12:00:00Z"
+}

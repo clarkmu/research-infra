@@ -1,0 +1,15 @@
+{
+  "why": "principal_id must be opaque 32-hex, not a username",
+  "instance": {
+    "principal_id": "alice",
+    "username": "alice",
+    "display_name": "Alice Synthetic",
+    "kind": "person",
+    "status": "active",
+    "application_handles": {
+      "jupyterhub": "alice"
+    },
+    "created_at": "2026-12-09T12:00:00Z",
+    "updated_at": "2026-12-09T12:00:00Z"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "ref_id": "f_e7e7e7e7e7e7e7e7e7e7",
+  "space_id": "personal:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "kind": "file",
+  "last_path": {
+    "raw": "ZGF0YS_ocG90LmNzdg"
+  },
+  "identity": {
+    "fsid": "0:35",
+    "handle_type": 19,
+    "handle": "KCcmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
+    "inode": 1048777
+  },
+  "state": "stale",
+  "created_at": "2026-12-09T12:00:00Z",
+  "verified_at": "2026-12-09T12:00:00Z",
+  "transitions": [
+    {
+      "at": "2026-12-09T12:00:00Z",
+      "kind": "renamed",
+      "from_identity": {
+        "fsid": "0:35",
+        "handle_type": 19,
+        "handle": "KCcmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
+        "inode": 1048777
+      },
+      "to_identity": {
+        "fsid": "0:35",
+        "handle_type": 19,
+        "handle": "KCcmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
+        "inode": 1048777
+      },
+      "from_path": {
+        "raw": "YS5jc3Y",
+        "text": "a.csv"
+      },
+      "to_path": {
+        "raw": "ZGF0YS_ocG90LmNzdg"
+      }
+    }
+  ]
+}

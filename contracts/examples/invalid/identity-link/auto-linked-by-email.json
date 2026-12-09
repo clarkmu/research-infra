@@ -1,0 +1,18 @@
+{
+  "why": "linking by matching e-mail is not a permitted method",
+  "instance": {
+    "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "kind": "external",
+    "provider_alias": "unc",
+    "issuer": "https://idp.example.invalid/idp/shibboleth",
+    "subject": "8f3a0c1e@example.invalid",
+    "subject_attribute": "urn:oasis:names:tc:SAML:attribute:subject-id",
+    "method": "email_match",
+    "state": "active",
+    "created_at": "2026-12-09T12:00:00Z",
+    "created_by": {
+      "kind": "operator",
+      "name": "research-admin"
+    }
+  }
+}

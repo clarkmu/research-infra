@@ -1,0 +1,49 @@
+{
+  "view_id": "v_11111111111111111111111111111111",
+  "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "trigger": "event",
+  "started_at": "2026-12-09T12:00:00Z",
+  "finished_at": "2026-12-09T12:00:00Z",
+  "plan": {
+    "status": "fresh",
+    "grants_version": 4,
+    "valid_until": "2026-12-09T12:01:00Z"
+  },
+  "observed": [
+    {
+      "container_path": "Personal",
+      "entry_id": "m_01010101010101010101010101010101",
+      "mount_id": 1201,
+      "root": "/export/research-dev/users/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/personal",
+      "flags": [
+        "rw",
+        "nosuid",
+        "nodev"
+      ],
+      "propagation": "master:1244",
+      "verified_in_container": true
+    }
+  ],
+  "actions": [
+    {
+      "action": "detach",
+      "entry_id": "m_03030303030303030303030303030303",
+      "container_path": "Shared/bob/SharedWithA",
+      "result": "ok"
+    },
+    {
+      "action": "scan_holders",
+      "entry_id": "m_03030303030303030303030303030303",
+      "result": "pending",
+      "holders": [
+        {
+          "pid": 4242,
+          "kind": "cwd",
+          "comm": "python3"
+        }
+      ],
+      "deadline": "2026-12-09T12:01:00Z"
+    }
+  ],
+  "outcome": "revocation_pending"
+}

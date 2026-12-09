@@ -1,0 +1,29 @@
+{
+  "why": "there is no default storage mode; local storage must be chosen explicitly",
+  "instance": {
+    "environment": "production",
+    "data_uid": 61990,
+    "data_gid": 61990,
+    "persistent": {
+      "root": "/mnt/nas/research/research-infra",
+      "storage_id": "00000000-0000-4000-8000-000000000000",
+      "required_mount": "/mnt/nas/research",
+      "mount_fstype": "nfs",
+      "mount_source": "10.10.50.2:/volume1/research"
+    },
+    "scratch": {
+      "root": "/var/lib/research-infra/scratch",
+      "per_principal_limit_bytes": 0,
+      "enforcement": "monitor_only",
+      "warn_percent": 80,
+      "critical_percent": 95,
+      "cleanup_after_stop_seconds": 86400
+    },
+    "state": {
+      "root": "/var/lib/research-infra/state"
+    },
+    "views": {
+      "root": "/run/research-infra/views"
+    }
+  }
+}

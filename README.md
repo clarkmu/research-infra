@@ -1,0 +1,79 @@
+# research-infra
+
+Independent research infrastructure for the DGX Spark research applications (Spark Chat V2 and JupyterHub/JupyterLab). It will provide:
+
+- **Centralized authentication.** Keycloak, with local accounts now and UNC ONYEN federation later. Every principal has an immutable platform `principal_id`. Access is granted per application.
+- **Research storage authorization.** A MongoDB-backed storage service: Personal, Projects, Shared, Generated Results, recoverable Trash, and stable file references verified against physical identity. One decision point serves every application.
+- **Native filesystem access.** A host mount service gives running computational containers native mounts of exactly what they are authorized for, granted and revoked dynamically with a documented staleness bound. Python, R, notebooks and terminals use ordinary paths. Each container has private scratch.
+
+No FUSE, no per-user POSIX ACLs, no orchestration system.
+
+## Current status
+
+**Milestone RI-0 (repository foundation and contracts) is complete. No service is implemented or deployed.** Neither application has been integrated or changed.
+
+| Area | State |
+|---|---|
+| Architecture, boundaries, authority | `docs/ARCHITECTURE.md` (proposed) |
+| Contracts | 18 JSON Schemas, 2 OpenAPI documents, 62 examples; validated offline (`scripts/test.sh`) |
+| Storage configuration | Explicit storage modes, fail-closed rules, 3 environment examples (`docs/STORAGE-CONFIGURATION.md`, `deploy/env/`) |
+| Spike findings | Tracked requirements SF-01 to SF-17 (`docs/SPIKE-FINDINGS.md`); none implemented |
+| Roadmap | `docs/ROADMAP.md`. **Next: RI-1a, the identity service.** RI-2, the host propagation test, needs an operator with sudo and gates RI-5. |
+| Deployment and rollback | `docs/DEPLOYMENT-AND-ROLLBACK.md` (plan) |
+| Decisions and open questions | `docs/DECISIONS.md` |
+
+## Architecture at a glance
+
+```text
+ Browser ──► Spark Chat ──OIDC──┐                ┌──► Keycloak + PostgreSQL   (identity/)
+         ──► JupyterHub ──OIDC──┤                │
+                                │ unix socket    │
+ Spark Chat ───────────────────►│ storage service (storage/) ──► MongoDB research_storage
+                                │   spaces · projects · shares · refs · trash · generated
+                                │   mount plans (derived) · outbox
+ JupyterHub spawner ──views────►│ hostmount (hostmount/, root, host ns) ──pull plan──► storage
+                                         │ open_tree+mount_setattr+move_mount
+                                         ▼
+   research container: /research (rslave view: Personal, Projects/*, Shared/*/*, Generated)
+                       /home/student (persistent home)   /srv/scratch (private scratch)
+                                         │ native I/O
+                                         ▼
+   $RI_STORAGE_ROOT (NAS or local, validated, fail closed)   $RI_SCRATCH_ROOT   $RI_STATE_ROOT
+```
+
+Mermaid diagrams (components, spawn and grant, revocation, login) are in `docs/ARCHITECTURE.md`.
+
+## Repository layout
+
+```text
+contracts/    schemas/ (JSON Schema 2020-12), openapi/ (3.1), examples/{valid,invalid}/
+identity/     Keycloak deployment, realm as code, research-admin CLI          (RI-1)
+storage/      research storage service                                         (RI-3, RI-4, RI-6)
+hostmount/    host mount service                                               (RI-5, gated by RI-2)
+clients/      vendored storage/hostmount clients, Jupyter Server extension     (RI-3b, RI-5, RI-7)
+deploy/       env/ examples (DGX NAS, local workstation, isolated dev); Compose/systemd per milestone
+scripts/      test.sh, validate_contracts.py, storage_config.py, production-snapshot.sh
+tests/        isolated unit tests (stdlib unittest, isolation guard)
+docs/         ARCHITECTURE, STORAGE-CONFIGURATION, SPIKE-FINDINGS, ROADMAP,
+              DEPLOYMENT-AND-ROLLBACK, DECISIONS, CURRENT-WORK
+```
+
+## Development approach
+
+- **Contracts first.** Every interface is a schema or OpenAPI document with valid and invalid examples. Services are built to the contracts milestone by milestone.
+- **Independent of the applications.** Isolated `dev` and `acceptance` environments use synthetic data and disposable roots (`ri-dev-*` / `ri-acc-*` names and labels). Integration is a separate, approved, reversible phase.
+- **Spark Chat patterns reused:** one authorization point; 404 for anything not visible; fail-closed root validation by marker and mount identity; env-file configuration; isolated tests that cannot reach infrastructure.
+- **Small:** Python 3.12 and the standard library where possible; no new frameworks for the foundation.
+
+```sh
+scripts/test.sh                                      # contracts + unit tests (offline)
+scripts/storage_config.py deploy/env/dev-isolated.env.example
+scripts/production-snapshot.sh > before.txt           # read-only; diff after each assignment
+```
+
+Requirements: Python ≥ 3.12, jsonschema ≥ 4.10, PyYAML (the system packages on the DGX suffice).
+
+## Sources
+
+- Architecture audit: `~/code/agent-reports/research-infra/architecture-audit-2026-12-08T212607.md`
+- Filesystem compatibility spike: `~/code/spark-chat-v2/claude-response.md`, with scripts and logs in `~/code/agent-reports/research-infra/fs-spike-20261209/`

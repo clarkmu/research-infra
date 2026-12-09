@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/space.schema.json",
+  "title": "Research storage space",
+  "description": "A top-level unit of storage and of authorization: the unit that can be mounted. Authoritative record: storage service (MongoDB research_storage.spaces). The directory hierarchy and file contents inside a space are authoritative ONLY on the NAS; the service never stores a competing tree. physical.relative_root is fixed at creation from immutable ids, never from user-facing names, so renaming a project or user never moves data.",
+  "type": "object",
+  "required": [
+    "space_id",
+    "kind",
+    "state",
+    "physical",
+    "created_at"
+  ],
+  "properties": {
+    "space_id": {
+      "$ref": "common.schema.json#/$defs/space_id"
+    },
+    "kind": {
+      "description": "personal: one principal's private area (Personal). project: a collaborative area (Projects). generated: system-written, read-only to its owner (Generated Results). 'Shared' is not a space kind; it is a view over share grants. home: one principal's persistent computational environment (dotfiles, pip --user, venvs, kernelspecs); never shared, never in /research.",
+      "enum": [
+        "personal",
+        "project",
+        "generated",
+        "home"
+      ]
+    },
+    "owner_principal_id": {
+      "$ref": "common.schema.json#/$defs/principal_id"
+    },
+    "project_id": {
+      "$ref": "common.schema.json#/$defs/project_id"
+    },
+    "state": {
+      "enum": [
+        "active",
+        "archived",
+        "disabled"
+      ]
+    },
+    "physical": {
+      "type": "object",
+      "required": [
+        "storage_id",
+        "relative_root",
+        "identity"
+      ],
+      "properties": {
+        "storage_id": {
+          "description": "storage_id from the validated root marker; a mismatch fails closed.",
+          "type": "string",
+          "minLength": 1
+        },
+        "relative_root": {
+          "type": "string",
+          "pattern": "^(users/[0-9a-f]{32}/(personal|home)|projects/[0-9a-f]{32}/files|generated/[0-9a-f]{32})$",
+          "description": "Relative to the configured persistent storage root (storage-config persistent.root). Never absolute: the same records are valid on any deployment."
+        },
+        "identity": {
+          "$ref": "common.schema.json#/$defs/physical_identity"
+        }
+      },
+      "additionalProperties": false
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "archived_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "personal",
+              "generated",
+              "home"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "owner_principal_id"
+        ],
+        "not": {
+          "required": [
+            "project_id"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "project"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "project_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "archived"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "archived_at"
+        ],
+        "properties": {
+          "kind": {
+            "const": "project"
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

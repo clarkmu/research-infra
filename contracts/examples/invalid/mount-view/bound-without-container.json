@@ -1,0 +1,15 @@
+{
+  "why": "a bound view names its pinned container",
+  "instance": {
+    "view_id": "v_11111111111111111111111111111111",
+    "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "host_path": "/run/research-infra/views/v_11111111111111111111111111111111",
+    "state": "bound",
+    "applied_grants_version": 3,
+    "created_at": "2026-12-09T12:00:00Z",
+    "created_by": {
+      "kind": "service",
+      "name": "jupyterhub-spawner"
+    }
+  }
+}

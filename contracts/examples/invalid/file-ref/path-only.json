@@ -1,0 +1,22 @@
+{
+  "why": "references carry verified physical identity, not only a path (spike F2)",
+  "instance": {
+    "ref_id": "f_e6e6e6e6e6e6e6e6e6e6",
+    "space_id": "personal:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "kind": "file",
+    "last_path": {
+      "raw": "ZGF0YS9yZXN1bHRzLmNzdg",
+      "text": "data/results.csv"
+    },
+    "snapshot": {
+      "size": 30211,
+      "mtime_ns": 1765299000000000000,
+      "ctime_ns": 1765299000000000000,
+      "observed_at": "2026-12-09T12:00:00Z"
+    },
+    "sha256": "abababababababababababababababababababababababababababababababab",
+    "state": "active",
+    "created_at": "2026-12-09T12:00:00Z",
+    "verified_at": "2026-12-09T12:00:00Z"
+  }
+}

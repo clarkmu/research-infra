@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/artifact-provenance.schema.json",
+  "title": "Generated artifact provenance",
+  "description": "Provenance for a result produced by a computation (initially Spark Chat turns). Authority is split: the producing application is authoritative for its own run records (conversation, turn, execution); the storage service is authoritative for where the bytes are stored in the owner's generated space and for publication copies. The bytes are stored once, in the generated space, read-only to the owner (decision D-12, proposed); 'publications' records explicit copies into a project. This document is also written beside the files as a read-only .provenance.json manifest.",
+  "type": "object",
+  "required": ["artifact_id", "owner_principal_id", "producer", "outputs", "created_at", "state"],
+  "properties": {
+    "artifact_id": {"$ref": "common.schema.json#/$defs/artifact_id"},
+    "owner_principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "producer": {
+      "type": "object",
+      "required": ["application", "run"],
+      "properties": {
+        "application": {"$ref": "common.schema.json#/$defs/application_id"},
+        "run": {
+          "description": "Opaque, application-owned run identifiers (e.g. conversation_id, turn_id, execution_id).",
+          "type": "object",
+          "additionalProperties": {"type": "string", "maxLength": 128}
+        },
+        "tool": {"type": "string", "maxLength": 128},
+        "environment": {
+          "type": "object",
+          "properties": {
+            "image": {"type": "string"},
+            "image_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ref_id", "identity", "sha256"],
+        "properties": {
+          "ref_id": {"$ref": "common.schema.json#/$defs/ref_id"},
+          "identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
+          "sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+          "snapshot": {"$ref": "common.schema.json#/$defs/stat_snapshot"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "outputs": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "sha256", "size_bytes"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^/\\u0000]+$"},
+          "media_type": {"type": "string"},
+          "sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+          "size_bytes": {"type": "integer", "minimum": 0},
+          "stored": {
+            "type": "object",
+            "required": ["space_id", "path", "identity"],
+            "properties": {
+              "space_id": {"$ref": "common.schema.json#/$defs/space_id"},
+              "path": {"$ref": "common.schema.json#/$defs/fs_path"},
+              "identity": {"$ref": "common.schema.json#/$defs/physical_identity"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "publications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["space_id", "ref_id", "published_at", "published_by"],
+        "properties": {
+          "space_id": {"$ref": "common.schema.json#/$defs/space_id"},
+          "ref_id": {"$ref": "common.schema.json#/$defs/ref_id"},
+          "published_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+          "published_by": {"$ref": "common.schema.json#/$defs/actor"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "state": {"enum": ["active", "withdrawn"]},
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+  },
+  "additionalProperties": false
+}

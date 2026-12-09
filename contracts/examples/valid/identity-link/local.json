@@ -1,0 +1,12 @@
+{
+  "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "kind": "local",
+  "username": "alice",
+  "method": "local_account",
+  "state": "active",
+  "created_at": "2026-12-09T12:00:00Z",
+  "created_by": {
+    "kind": "operator",
+    "name": "research-admin"
+  }
+}

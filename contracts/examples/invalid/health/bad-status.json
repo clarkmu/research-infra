@@ -1,0 +1,25 @@
+{
+  "why": "health status is ok|degraded|unavailable",
+  "instance": {
+    "service": "storage",
+    "version": "0.1.0",
+    "environment": "dev",
+    "status": "green",
+    "checked_at": "2026-12-09T12:00:00Z",
+    "checks": [
+      {
+        "name": "storage_root",
+        "status": "ok"
+      },
+      {
+        "name": "mongodb",
+        "status": "ok"
+      },
+      {
+        "name": "identity_mirror",
+        "status": "degraded",
+        "detail": "principal status older than max_age; delegated access refused"
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "why": "every grant includes the user role",
+  "instance": {
+    "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "application": "jupyterhub",
+    "roles": [
+      "admin"
+    ],
+    "granted_at": "2026-12-09T12:00:00Z",
+    "granted_by": {
+      "kind": "operator",
+      "name": "research-admin"
+    }
+  }
+}

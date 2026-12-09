@@ -1,0 +1,40 @@
+{
+  "why": "container paths cannot contain '..'",
+  "instance": {
+    "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "grants_version": 3,
+    "generated_at": "2026-12-09T12:00:00Z",
+    "valid_until": "2026-12-09T12:01:00Z",
+    "storage_id": "51bd3449-0000-4000-8000-000000000000",
+    "entries": [
+      {
+        "entry_id": "m_03030303030303030303030303030303",
+        "container_path": "Shared/bob/..",
+        "source": {
+          "space_id": "personal:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "path": {
+            "raw": "U2hhcmVkV2l0aEE",
+            "text": "SharedWithA"
+          },
+          "identity": {
+            "fsid": "0:35",
+            "handle_type": 19,
+            "handle": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKA",
+            "inode": 1048601
+          }
+        },
+        "access": "ro",
+        "required_flags": [
+          "ro",
+          "nosuid",
+          "nodev",
+          "nosymfollow"
+        ],
+        "basis": {
+          "kind": "folder_share",
+          "share_id": "s_d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+        }
+      }
+    ]
+  }
+}

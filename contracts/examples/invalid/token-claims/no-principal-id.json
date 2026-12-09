@@ -1,0 +1,22 @@
+{
+  "why": "applications key on principal_id, which must be present",
+  "instance": {
+    "iss": "https://id.example.invalid/realms/research",
+    "aud": "spark-chat",
+    "azp": "spark-chat",
+    "sub": "0d8c1c2e-6a8f-4b5e-9a1d-3f2b7c4e5a6b",
+    "exp": 1765300000,
+    "iat": 1765299700,
+    "nonce": "n-0S6_WzA2Mj",
+    "preferred_username": "alice",
+    "jupyterhub_username": "alice",
+    "resource_access": {
+      "spark-chat": {
+        "roles": [
+          "user"
+        ]
+      }
+    },
+    "extra_claim_is_allowed": true
+  }
+}

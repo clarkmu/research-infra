@@ -1,0 +1,14 @@
+# Agent reports (kept out of history)
+claude-response.md
+codex-response.md
+# Real configuration and secrets
+*.env
+!*.env.example
+secrets/
+*.token
+# Python
+__pycache__/
+*.pyc
+.venv/
+# Local state
+var/

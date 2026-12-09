@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/mount-reconciliation.schema.json",
+  "title": "Mount reconciliation report",
+  "description": "Result of one reconciliation of a view: desired state (a mount plan, or none if unavailable) compared with OBSERVED state read from the kernel (host mountinfo for the view and the container's /proc/<pid>/mountinfo for effective flags). Observed state is the truth about what is mounted; the report is derived and append-only (audit). Revocation is bounded staleness, not instantaneous: a lazily detached mount stays usable through held directory fds or cwd (spike R4, R5) until holders end.",
+  "type": "object",
+  "required": ["view_id", "principal_id", "started_at", "finished_at", "plan", "observed", "actions", "outcome"],
+  "properties": {
+    "view_id": {"$ref": "common.schema.json#/$defs/view_id"},
+    "principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "trigger": {"enum": ["periodic", "event", "spawn", "operator"]},
+    "started_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "finished_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "plan": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["fresh", "cached_valid", "expired", "unavailable"]},
+        "grants_version": {"type": "integer", "minimum": 1},
+        "valid_until": {"$ref": "common.schema.json#/$defs/timestamp"}
+      },
+      "additionalProperties": false
+    },
+    "observed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["container_path", "mount_id", "root", "flags", "verified_in_container"],
+        "properties": {
+          "container_path": {"type": "string"},
+          "entry_id": {"type": "string", "pattern": "^m_[0-9a-f]{32}$"},
+          "mount_id": {"type": "integer", "minimum": 0},
+          "root": {"description": "mountinfo root field (path within the export).", "type": "string"},
+          "flags": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+          "propagation": {"type": "string"},
+          "verified_in_container": {"type": "boolean"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["action", "result"],
+        "properties": {
+          "action": {"enum": ["attach", "detach", "verify_flags", "scan_holders", "notify_holders", "request_restart", "terminate_holders", "fail_closed"]},
+          "entry_id": {"type": "string", "pattern": "^m_[0-9a-f]{32}$"},
+          "container_path": {"type": "string"},
+          "result": {"enum": ["ok", "failed", "skipped", "pending"]},
+          "detail": {"type": "string", "maxLength": 2000},
+          "holders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["pid", "kind"],
+              "properties": {
+                "pid": {"type": "integer", "minimum": 1},
+                "kind": {"enum": ["fd", "cwd", "root", "mmap"]},
+                "comm": {"type": "string", "maxLength": 64}
+              },
+              "additionalProperties": false
+            }
+          },
+          "deadline": {"$ref": "common.schema.json#/$defs/timestamp"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "outcome": {
+      "description": "converged: observed equals desired and all flags verified. revocation_pending: detached but holders remain before their deadline. diverged: an action failed; the view is unsafe and the escalation policy applies. fail_closed: delegated entries withdrawn because the plan is unavailable or expired.",
+      "enum": ["converged", "revocation_pending", "diverged", "fail_closed"]
+    }
+  },
+  "additionalProperties": false
+}

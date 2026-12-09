@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/file-ref.schema.json",
+  "title": "File or directory reference",
+  "description": "A stable application identifier for a file or directory, created lazily when something needs to refer to it (attachment, share, provenance). Authoritative for the reference's identity binding only; NEVER authoritative for existence, name or position, which the NAS owns. Resolution (contracts/README.md §Identity): open by last known path, compare physical identity; on mismatch never return the object at the path; resolve by handle inside the same space (update path), otherwise mark stale/moved_out and deny until the owner re-confirms. A content-replacing save (new identity at the same path while the old handle is ESTALE) is recorded as a version transition, never across a move-out.",
+  "type": "object",
+  "required": ["ref_id", "space_id", "kind", "last_path", "identity", "state", "created_at", "verified_at"],
+  "properties": {
+    "ref_id": {"$ref": "common.schema.json#/$defs/ref_id"},
+    "space_id": {"$ref": "common.schema.json#/$defs/space_id"},
+    "kind": {"enum": ["file", "directory"]},
+    "last_path": {"$ref": "common.schema.json#/$defs/fs_path"},
+    "identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
+    "snapshot": {"$ref": "common.schema.json#/$defs/stat_snapshot"},
+    "sha256": {"description": "Content hash, valid only for 'snapshot' (torn-read checked).", "$ref": "common.schema.json#/$defs/sha256"},
+    "state": {
+      "description": "active: identity verified at last_path. stale: identity no longer found at last_path and not yet re-resolved. moved_out: handle opens outside the space. deleted: handle ESTALE and no permitted transition. trashed: the object is in the trash (see trash_id).",
+      "enum": ["active", "stale", "moved_out", "deleted", "trashed"]
+    },
+    "trash_id": {"$ref": "common.schema.json#/$defs/trash_id"},
+    "transitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["at", "kind", "from_identity", "to_identity"],
+        "properties": {
+          "at": {"$ref": "common.schema.json#/$defs/timestamp"},
+          "kind": {"enum": ["renamed", "content_replaced", "owner_reconfirmed"]},
+          "from_identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
+          "to_identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
+          "from_path": {"$ref": "common.schema.json#/$defs/fs_path"},
+          "to_path": {"$ref": "common.schema.json#/$defs/fs_path"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "verified_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+  },
+  "allOf": [{"if": {"properties": {"state": {"const": "trashed"}}}, "then": {"required": ["trash_id"]}}],
+  "additionalProperties": false
+}

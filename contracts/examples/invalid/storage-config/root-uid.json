@@ -1,0 +1,27 @@
+{
+  "why": "research data is never owned by root",
+  "instance": {
+    "environment": "production",
+    "data_uid": 0,
+    "data_gid": 61990,
+    "persistent": {
+      "mode": "local",
+      "root": "/srv/research/persistent",
+      "storage_id": "00000000-0000-4000-8000-000000000000"
+    },
+    "scratch": {
+      "root": "/var/lib/research-infra/scratch",
+      "per_principal_limit_bytes": 107374182400,
+      "enforcement": "monitor_only",
+      "warn_percent": 80,
+      "critical_percent": 95,
+      "cleanup_after_stop_seconds": 3600
+    },
+    "state": {
+      "root": "/var/lib/research-infra/state"
+    },
+    "views": {
+      "root": "/run/research-infra/views"
+    }
+  }
+}

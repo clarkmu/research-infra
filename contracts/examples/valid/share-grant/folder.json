@@ -1,0 +1,10 @@
+{
+  "share_id": "s_d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+  "kind": "folder",
+  "ref_id": "f_e5e5e5e5e5e5e5e5e5e5",
+  "owner_principal_id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "recipient_principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "access": "read",
+  "state": "active",
+  "created_at": "2026-12-09T12:00:00Z"
+}

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/storage-config.schema.json",
+  "title": "Deployment storage configuration",
+  "description": "The single, environment-configured definition of where research-infra keeps data on one host. AUTHORITATIVE for physical placement: the storage service and the host mount service both derive every persistent research path from persistent.root plus the immutable relative roots in space records; applications hold no persistent research storage-root setting of their own. It is parsed from RI_* environment variables (scripts/storage_config.py is the reference parser; docs/STORAGE-CONFIGURATION.md lists them). There is no default for persistent.mode: a deployment must choose 'external' (a mounted filesystem, validated) or 'local' (intentionally local storage). In every mode the root must carry the storage marker whose storage_id matches, so an empty mountpoint or a wrong directory fails closed; nothing is ever written to the host's local filesystem in place of a missing mount. Container-facing paths are not configurable (/research, /srv/scratch, the application's home path). Cross-field rules enforced by the parser and services: persistent.root lies beneath persistent.required_mount when set; scratch.root, state.root and views.root do not overlap persistent.root or each other.",
+  "type": "object",
+  "required": ["environment", "data_uid", "data_gid", "persistent", "scratch", "state", "views"],
+  "properties": {
+    "environment": {"enum": ["dev", "acceptance", "production"]},
+    "data_uid": {"description": "The research data UID that owns all research files. Never 0 and never an operator login account.", "type": "integer", "minimum": 1000, "maximum": 4294967294},
+    "data_gid": {"type": "integer", "minimum": 1000, "maximum": 4294967294},
+    "persistent": {
+      "description": "Personal, projects, Generated Results, persistent homes, trash and upload staging. One root per deployment.",
+      "type": "object",
+      "required": ["mode", "root", "storage_id"],
+      "properties": {
+        "mode": {"enum": ["external", "local"]},
+        "root": {"$ref": "common.schema.json#/$defs/absolute_path"},
+        "storage_id": {"description": "Canonical version-4 UUID recorded in the root's marker file (Spark Chat marker semantics).", "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+        "required_mount": {"description": "Mountpoint that must be mounted (verified by the root descriptor's mnt_id against mountinfo). Required for external; optional for local (e.g. a dedicated local disk).", "$ref": "common.schema.json#/$defs/absolute_path"},
+        "mount_fstype": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._+-]{0,63}$", "not": {"const": "autofs"}},
+        "mount_source": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[^\\s\\u0000-\\u001f]+$"}
+      },
+      "allOf": [
+        {"if": {"properties": {"mode": {"const": "external"}}}, "then": {"required": ["required_mount", "mount_fstype"]}},
+        {"if": {"not": {"required": ["required_mount"]}}, "then": {"not": {"anyOf": [{"required": ["mount_fstype"]}, {"required": ["mount_source"]}]}}}
+      ],
+      "additionalProperties": false
+    },
+    "scratch": {
+      "description": "Private, temporary computational scratch (NVMe preferred). Never backed up; never holds persistent research files.",
+      "type": "object",
+      "required": ["root", "per_principal_limit_bytes", "warn_percent", "critical_percent", "cleanup_after_stop_seconds"],
+      "properties": {
+        "root": {"$ref": "common.schema.json#/$defs/absolute_path"},
+        "required_mount": {"$ref": "common.schema.json#/$defs/absolute_path"},
+        "per_principal_limit_bytes": {"description": "0 = no enforced limit (monitoring only). Enforcement mechanism is decided in RI-5 (Q-15).", "type": "integer", "minimum": 0},
+        "enforcement": {"enum": ["monitor_only", "xfs_project_quota", "loop_image"]},
+        "warn_percent": {"type": "integer", "minimum": 1, "maximum": 100},
+        "critical_percent": {"description": "Above this, new spawns that need scratch are refused (fail closed, not silently onto another disk).", "type": "integer", "minimum": 1, "maximum": 100},
+        "cleanup_after_stop_seconds": {"description": "Scratch of a stopped container is removed after this delay; 0 = immediately; -1 = never (operator cleanup).", "type": "integer", "minimum": -1}
+      },
+      "additionalProperties": false
+    },
+    "state": {
+      "description": "Infrastructure state: PostgreSQL (Keycloak), MongoDB (research_storage), host mount registry, backups staging. Local disk; never on the persistent research root.",
+      "type": "object",
+      "required": ["root"],
+      "properties": {
+        "root": {"$ref": "common.schema.json#/$defs/absolute_path"},
+        "required_mount": {"$ref": "common.schema.json#/$defs/absolute_path"}
+      },
+      "additionalProperties": false
+    },
+    "views": {
+      "description": "Host directory under which the host mount service creates per-container view tmpfs mounts (runtime only).",
+      "type": "object",
+      "required": ["root"],
+      "properties": {"root": {"$ref": "common.schema.json#/$defs/absolute_path"}},
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

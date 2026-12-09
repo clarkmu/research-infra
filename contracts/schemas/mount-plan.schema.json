@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/mount-plan.schema.json",
+  "title": "Desired filesystem mount state for one principal",
+  "description": "DERIVED. Computed by the storage service on request from authoritative records (spaces, projects, shares, principal status); never stored as an authority and never edited. It is the storage service's mount-authorization decision for one principal at grants_version. The host mount service applies it to a view and must re-fetch it before valid_until; an expired plan is treated as empty for delegated entries (fail closed), keeping only the principal's own Personal. Every entry must be applied with all required_flags set atomically on the detached mount before attach (open_tree + mount_setattr + move_mount); legacy bind followed by remount is forbidden (spike P3).",
+  "type": "object",
+  "required": [
+    "principal_id",
+    "grants_version",
+    "generated_at",
+    "valid_until",
+    "storage_id",
+    "entries"
+  ],
+  "properties": {
+    "principal_id": {
+      "$ref": "common.schema.json#/$defs/principal_id"
+    },
+    "grants_version": {
+      "description": "Monotonic per principal; any change to the principal's effective grants increments it.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "generated_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "valid_until": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "storage_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "entry_id",
+          "container_path",
+          "source",
+          "access",
+          "required_flags",
+          "basis"
+        ],
+        "properties": {
+          "entry_id": {
+            "description": "Stable for the same (source, access) across plan versions, so reconciliation can diff.",
+            "type": "string",
+            "pattern": "^m_[0-9a-f]{32}$"
+          },
+          "container_path": {
+            "description": "Path inside the research view, relative to the view root (mounted at /research in the container). Display-derived names are disambiguated by the service and contain no '/', '..', or NUL in components.",
+            "type": "string",
+            "pattern": "^(Personal|Generated|Projects/[^/\\u0000]{1,160}|Shared/[^/\\u0000]{1,64}/[^/\\u0000]{1,160})$",
+            "not": {
+              "pattern": "(^|/)\\.\\.?(/|$)"
+            }
+          },
+          "source": {
+            "type": "object",
+            "required": [
+              "space_id",
+              "path",
+              "identity"
+            ],
+            "properties": {
+              "space_id": {
+                "$ref": "common.schema.json#/$defs/space_id"
+              },
+              "path": {
+                "description": "Directory within the space (empty raw = space root).",
+                "$ref": "common.schema.json#/$defs/fs_path"
+              },
+              "identity": {
+                "description": "Expected physical identity of the source directory. The mount service walks the path with O_NOFOLLOW and refuses to mount on mismatch.",
+                "$ref": "common.schema.json#/$defs/physical_identity"
+              }
+            },
+            "additionalProperties": false
+          },
+          "access": {
+            "enum": [
+              "rw",
+              "ro"
+            ]
+          },
+          "required_flags": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "ro",
+                "nosuid",
+                "nodev",
+                "nosymfollow",
+                "noexec"
+              ]
+            },
+            "allOf": [
+              {
+                "contains": {
+                  "const": "nosuid"
+                }
+              },
+              {
+                "contains": {
+                  "const": "nodev"
+                }
+              }
+            ]
+          },
+          "basis": {
+            "description": "Why the principal holds this entry. Every basis except 'own_personal' is delegated access and is withdrawn when the plan cannot be refreshed.",
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "own_personal",
+                  "own_generated",
+                  "project_member",
+                  "project_archived",
+                  "folder_share"
+                ]
+              },
+              "project_id": {
+                "$ref": "common.schema.json#/$defs/project_id"
+              },
+              "share_id": {
+                "$ref": "common.schema.json#/$defs/share_id"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "access": {
+                  "const": "ro"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "required_flags": {
+                  "contains": {
+                    "const": "ro"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "basis": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "project_member",
+                        "project_archived",
+                        "folder_share",
+                        "own_generated"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "required_flags": {
+                  "contains": {
+                    "const": "nosymfollow"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "basis": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "project_archived",
+                        "folder_share",
+                        "own_generated"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "access": {
+                  "const": "ro"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "basis": {
+                  "properties": {
+                    "kind": {
+                      "const": "folder_share"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "basis": {
+                  "required": [
+                    "share_id"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "basis": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "project_member",
+                        "project_archived"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "basis": {
+                  "required": [
+                    "project_id"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "additionalProperties": false
+      }
+    },
+    "home": {
+      "description": "The principal's persistent home (space kind home), if provisioned. Mounted at the application's fixed home path, outside /research, rw with nosuid,nodev. Like every entry, it is resolved from space records relative to the configured persistent root; applications never configure its host path.",
+      "type": "object",
+      "required": [
+        "space_id",
+        "identity",
+        "required_flags"
+      ],
+      "properties": {
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/space_id",
+          "pattern": "^home:"
+        },
+        "identity": {
+          "$ref": "common.schema.json#/$defs/physical_identity"
+        },
+        "required_flags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "nosuid",
+              "nodev"
+            ]
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "nosuid"
+              }
+            },
+            {
+              "contains": {
+                "const": "nodev"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

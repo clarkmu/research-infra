@@ -1,0 +1,24 @@
+{
+  "environment": "dev",
+  "data_uid": 61990,
+  "data_gid": 61990,
+  "persistent": {
+    "mode": "local",
+    "root": "/srv/ri-dev/persistent",
+    "storage_id": "00000000-0000-4000-8000-000000000000"
+  },
+  "scratch": {
+    "root": "/srv/ri-dev/scratch",
+    "per_principal_limit_bytes": 1073741824,
+    "enforcement": "monitor_only",
+    "warn_percent": 50,
+    "critical_percent": 90,
+    "cleanup_after_stop_seconds": 0
+  },
+  "state": {
+    "root": "/srv/ri-dev/state"
+  },
+  "views": {
+    "root": "/run/ri-dev/views"
+  }
+}

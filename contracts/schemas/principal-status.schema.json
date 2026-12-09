@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/principal-status.schema.json",
+  "title": "Cached principal status",
+  "description": "DERIVED state. The storage and host mount services keep this mirror of the identity service to decide whether a principal may still hold access. It is refreshed on every disable hook and re-read when older than max_age_seconds; if it cannot be refreshed in time the principal is treated as disabled for delegated access (fail closed).",
+  "type": "object",
+  "required": ["principal_id", "status", "fetched_at", "max_age_seconds", "source"],
+  "properties": {
+    "principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "status": {"enum": ["active", "disabled"]},
+    "applications": {
+      "type": "object",
+      "propertyNames": {"$ref": "common.schema.json#/$defs/application_id"},
+      "additionalProperties": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$"}, "uniqueItems": true}
+    },
+    "fetched_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "max_age_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+    "source": {"const": "identity-service"}
+  },
+  "additionalProperties": false
+}

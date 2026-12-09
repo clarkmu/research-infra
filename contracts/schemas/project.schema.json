@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/project.schema.json",
+  "title": "Project and membership",
+  "description": "A project and its current members. Authoritative: storage service (research_storage.projects). Membership is keyed by principal_id only. Roles follow Spark Chat: owners and members both read and write; an archived project is read-only for everyone; owners manage membership and permanently delete from the project trash. grants_version is incremented on every change that alters any member's effective access (add/remove member, archive, unarchive) and is the input to mount reconciliation.",
+  "type": "object",
+  "required": ["project_id", "space_id", "name", "members", "created_at", "created_by", "grants_version"],
+  "properties": {
+    "project_id": {"$ref": "common.schema.json#/$defs/project_id"},
+    "space_id": {"$ref": "common.schema.json#/$defs/space_id"},
+    "name": {"description": "Display name; mutable; never used in physical paths.", "type": "string", "minLength": 1, "maxLength": 120},
+    "description": {"type": "string", "maxLength": 2000},
+    "members": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["principal_id", "role", "added_at", "added_by"],
+        "properties": {
+          "principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+          "role": {"enum": ["owner", "member"]},
+          "added_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+          "added_by": {"$ref": "common.schema.json#/$defs/actor"}
+        },
+        "additionalProperties": false
+      },
+      "contains": {"type": "object", "properties": {"role": {"const": "owner"}}, "required": ["role"]}
+    },
+    "archived_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "created_by": {"$ref": "common.schema.json#/$defs/actor"},
+    "grants_version": {"type": "integer", "minimum": 1}
+  },
+  "additionalProperties": false
+}

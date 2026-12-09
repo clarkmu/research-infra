@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/trash-entry.schema.json",
+  "title": "Recoverable trash entry",
+  "description": "One item moved to trash through the storage service (from Spark Chat or from the JupyterLab delete integration). Centralized: one journal and one API for every application. Physically the item is renamed into <space>/../trash/<trash_id>/ on the same export, outside the mounted files directory, so it disappears from every container without copying. Journal states follow Spark Chat (pending → trashed → restored | purged). Deletions that bypass the service (terminal rm, kernel os.remove) are NOT recoverable here; recovery relies on NAS snapshots.",
+  "type": "object",
+  "required": ["trash_id", "space_id", "original_path", "kind", "state", "trashed_at", "trashed_by", "identity"],
+  "properties": {
+    "trash_id": {"$ref": "common.schema.json#/$defs/trash_id"},
+    "space_id": {"$ref": "common.schema.json#/$defs/space_id"},
+    "original_path": {"$ref": "common.schema.json#/$defs/fs_path"},
+    "kind": {"enum": ["file", "directory"]},
+    "identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
+    "size_bytes": {"type": "integer", "minimum": 0},
+    "state": {"enum": ["pending", "trashed", "restoring", "restored", "purging", "purged"]},
+    "trashed_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "trashed_by": {"$ref": "common.schema.json#/$defs/actor"},
+    "restored_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "restored_path": {"$ref": "common.schema.json#/$defs/fs_path"},
+    "purge_after": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "purged_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "affected_refs": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/ref_id"}, "uniqueItems": true}
+  },
+  "allOf": [
+    {"if": {"properties": {"state": {"const": "restored"}}}, "then": {"required": ["restored_at", "restored_path"]}},
+    {"if": {"properties": {"state": {"const": "purged"}}}, "then": {"required": ["purged_at"]}}
+  ],
+  "additionalProperties": false
+}

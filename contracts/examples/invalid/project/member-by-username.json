@@ -1,0 +1,37 @@
+{
+  "why": "membership is keyed by principal_id only",
+  "instance": {
+    "project_id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "space_id": "project:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "name": "Shared project",
+    "members": [
+      {
+        "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "role": "owner",
+        "added_at": "2026-12-09T12:00:00Z",
+        "added_by": {
+          "kind": "principal",
+          "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "application": "spark-chat"
+        }
+      },
+      {
+        "username": "bob",
+        "role": "member",
+        "added_at": "2026-12-09T12:00:00Z",
+        "added_by": {
+          "kind": "principal",
+          "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "application": "spark-chat"
+        }
+      }
+    ],
+    "created_at": "2026-12-09T12:00:00Z",
+    "created_by": {
+      "kind": "principal",
+      "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "application": "spark-chat"
+    },
+    "grants_version": 3
+  }
+}

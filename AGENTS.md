@@ -1,0 +1,39 @@
+# research-infra: engineering instructions
+
+For Claude Code, Codex and human contributors. Read `docs/CURRENT-WORK.md` first, then `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`.
+
+## Boundaries (every assignment unless the operator explicitly approves otherwise)
+
+**Do not:**
+- modify Spark Chat (`~/code/spark-chat-v2`, v1) or JupyterHub (`~/code/jupyterhub`) source, configuration, services, containers or databases;
+- write into any existing NAS tree, or change ownership or permissions;
+- change firewall rules, install host packages, or install host services;
+- use the shared MongoDB at `127.0.0.1:27017`;
+- touch vLLM or Ollama.
+
+**Do:**
+- use synthetic data and disposable roots only;
+- prefix containers and Compose projects with `ri-dev-` or `ri-acc-` and label them `org.research-infra.env`;
+- remove only containers that carry that label.
+
+**Before and after** each assignment, run `scripts/production-snapshot.sh`. The diff must be empty.
+
+## Principles
+
+1. **One authority per fact** (`docs/ARCHITECTURE.md` §3). Never add a second source of truth for file contents or hierarchy. Derived state is bounded and fails closed.
+2. **One authorization point:** the storage service's `access`. The host mount service applies decisions and never makes them.
+3. **One persistent storage root**, configured by `RI_*` variables. No site paths or addresses in code. Never fall back to the local disk.
+4. **Contracts first.** Change `contracts/` together with code, keep the examples (valid and invalid) current, and run `scripts/test.sh`.
+5. **Spike requirements** (`docs/SPIKE-FINDINGS.md`) close only with regression evidence from the real implementation.
+6. **Keep it small:** no frameworks, orchestration or speculative features.
+
+## Tests
+
+`scripts/test.sh` runs the isolated suite: contract validation plus unit tests, with an isolation guard that refuses network, Docker and container engines.
+
+Infrastructure tests arrive with their milestones and are invoked explicitly.
+
+## Workflow
+
+- Commit on `main` locally. There is no remote.
+- Never commit env files, secrets or agent response files.

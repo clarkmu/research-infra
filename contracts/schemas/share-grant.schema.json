@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/share-grant.schema.json",
+  "title": "Sharing grant",
+  "description": "A read-only grant of one file or folder in the owner's Personal space to one recipient principal. Authoritative: storage service (research_storage.shares). A folder grant is path-scoped by design: whatever is beneath the folder at use time is covered, and it is the only kind that can be mounted (read-only, nosymfollow). A file grant is bound to the referenced object's physical identity: a path match with a different identity is DENY (spike F3, F8); file grants are never mounted (a file bind pins one inode). Revocation sets revoked_at; records are never deleted.",
+  "type": "object",
+  "required": ["share_id", "kind", "ref_id", "owner_principal_id", "recipient_principal_id", "access", "created_at", "state"],
+  "properties": {
+    "share_id": {"$ref": "common.schema.json#/$defs/share_id"},
+    "kind": {"enum": ["file", "folder"]},
+    "ref_id": {"$ref": "common.schema.json#/$defs/ref_id"},
+    "owner_principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "recipient_principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "access": {"const": "read"},
+    "bound_identity": {
+      "description": "File grants: the physical identity the grant was made for. Required for kind=file.",
+      "$ref": "common.schema.json#/$defs/physical_identity"
+    },
+    "state": {"enum": ["active", "revoked", "suspended"]},
+    "suspended_reason": {"enum": ["target_trashed", "target_identity_mismatch", "owner_disabled"]},
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "revoked_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "revoked_by": {"$ref": "common.schema.json#/$defs/actor"}
+  },
+  "allOf": [
+    {"if": {"properties": {"kind": {"const": "file"}}}, "then": {"required": ["bound_identity"]}},
+    {"if": {"properties": {"state": {"const": "revoked"}}}, "then": {"required": ["revoked_at"]}},
+    {"if": {"properties": {"state": {"const": "suspended"}}}, "then": {"required": ["suspended_reason"]}}
+  ],
+  "additionalProperties": false
+}

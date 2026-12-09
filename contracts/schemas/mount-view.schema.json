@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/mount-view.schema.json",
+  "title": "Research view (host mount service registry entry)",
+  "description": "A per-container, host-side view directory (a small tmpfs made a shared mount) that the spawner binds into one computational container at /research with rslave propagation. Authoritative: host mount service local registry, for view existence and its binding to one principal and one container. What is actually mounted is observed from the kernel (mount-observation), never trusted from this record.",
+  "type": "object",
+  "required": [
+    "view_id",
+    "principal_id",
+    "host_path",
+    "state",
+    "created_at",
+    "created_by"
+  ],
+  "properties": {
+    "view_id": {
+      "$ref": "common.schema.json#/$defs/view_id"
+    },
+    "principal_id": {
+      "$ref": "common.schema.json#/$defs/principal_id"
+    },
+    "host_path": {
+      "$ref": "common.schema.json#/$defs/absolute_path",
+      "description": "View directory under storage-config views.root."
+    },
+    "state": {
+      "enum": [
+        "created",
+        "bound",
+        "draining",
+        "removed"
+      ]
+    },
+    "container": {
+      "description": "Filled when the spawner reports the started container. Pinned by cgroup id and a pidfd-verified init PID, never by PID alone (PID reuse).",
+      "type": "object",
+      "required": [
+        "runtime",
+        "id",
+        "cgroup_id"
+      ],
+      "properties": {
+        "runtime": {
+          "const": "docker"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "cgroup_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "application": {
+          "$ref": "common.schema.json#/$defs/application_id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "applied_grants_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "common.schema.json#/$defs/actor"
+    },
+    "removed_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "binds": {
+      "description": "Host paths the spawner binds into the container, all derived by the host mount service from storage-config (never configured in the application). Container paths are fixed by contract and identical on every deployment.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "role",
+          "host_path",
+          "container_path",
+          "read_only",
+          "propagation"
+        ],
+        "properties": {
+          "role": {
+            "enum": [
+              "research_view",
+              "home",
+              "scratch"
+            ]
+          },
+          "host_path": {
+            "$ref": "common.schema.json#/$defs/absolute_path"
+          },
+          "container_path": {
+            "description": "research_view: /research. scratch: /srv/scratch. home: the application's declared home path (JupyterHub: /home/student).",
+            "type": "string",
+            "pattern": "^/(research|srv/scratch|home/[a-z][a-z0-9_-]{0,31})$"
+          },
+          "read_only": {
+            "const": false
+          },
+          "propagation": {
+            "enum": [
+              "rslave",
+              "rprivate"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "research_view"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "container_path": {
+                  "const": "/research"
+                },
+                "propagation": {
+                  "const": "rslave"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "scratch"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "container_path": {
+                  "const": "/srv/scratch"
+                }
+              }
+            }
+          }
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "bound"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "container"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false
+}

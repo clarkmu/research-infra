@@ -1,0 +1,15 @@
+{
+  "why": "disabled principals record disabled_at",
+  "instance": {
+    "principal_id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "username": "bob.s",
+    "kind": "person",
+    "status": "disabled",
+    "created_at": "2026-12-09T12:00:00Z",
+    "updated_at": "2026-12-09T12:00:00Z",
+    "disabled_by": {
+      "kind": "operator",
+      "name": "research-admin"
+    }
+  }
+}

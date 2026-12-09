@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/health.schema.json",
+  "title": "Service health and availability",
+  "description": "Body of GET /v1/health for every research-infra service. 'ok': every dependency check passed. 'degraded': serving, with documented reduced function (e.g. storage serving Personal but the identity mirror is stale). 'unavailable': must not be used; callers fail closed for delegated access. Health is observational and never grants anything.",
+  "type": "object",
+  "required": ["service", "version", "status", "checked_at", "checks"],
+  "properties": {
+    "service": {"enum": ["identity", "storage", "hostmount"]},
+    "version": {"type": "string", "minLength": 1},
+    "environment": {"enum": ["dev", "acceptance", "production"]},
+    "status": {"enum": ["ok", "degraded", "unavailable"]},
+    "checked_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]*$"},
+          "status": {"enum": ["ok", "degraded", "unavailable"]},
+          "detail": {"type": "string", "maxLength": 500},
+          "observed_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

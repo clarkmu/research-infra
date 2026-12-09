@@ -1,0 +1,78 @@
+# Contracts
+
+**Status:** draft `0.1`, proposed in RI-0. No service implements them yet.
+
+These are the machine-readable interfaces between research-infra components and the applications.
+
+- `schemas/`: JSON Schema, Draft 2020-12. One file per record or message. `common.schema.json` holds identifiers, paths and errors.
+- `openapi/`: OpenAPI 3.1 documents for the storage service and the host mount service. They reference `schemas/`.
+- `examples/valid/<schema>/`: synthetic instances that must validate.
+- `examples/invalid/<schema>/`: `{"why", "instance"}` documents that must be rejected. Each one encodes a security or correctness rule.
+
+Validate them with `scripts/validate_contracts.py`, which runs offline and needs only jsonschema ≥ 4.10 and PyYAML. `scripts/test.sh` runs the validator and the unit tests.
+
+## Contract index
+
+| Contract | Schema | Authority | Notes |
+|---|---|---|---|
+| Platform principal | `principal` | identity | `principal_id` is 32-hex, immutable, never reused or derived from a name |
+| Principal status mirror | `principal-status` | **derived** from identity | bounded age; fail closed when stale |
+| Local and external authentication identities | `identity-link` | identity | explicit linking only; `(issuer, subject)` with a persistent subject |
+| Application access | `application-access` | identity (client roles) | the `user` role is always present; does not imply storage access |
+| Token claims | `token-claims` | identity | what relying parties may use; extra claims allowed |
+| Research storage space | `space` | storage | personal, project, generated; physical root from immutable ids |
+| Project and membership | `project` | storage | principal-keyed; `grants_version` |
+| Sharing grant | `share-grant` | storage | read-only; file grants are identity-bound; folder grants are path-scoped |
+| File and directory reference | `file-ref` | storage (binding only) | NAS authoritative for existence and position |
+| Recoverable trash | `trash-entry` | storage | centralized journal; physical trash outside mounted directories |
+| Generated artifact provenance | `artifact-provenance` | split (see schema) | outputs stored once in the generated space |
+| Desired mount state | `mount-plan` | **derived**, computed on request | bounded by `valid_until`; flag rules enforced in the schema |
+| Mount view | `mount-view` | hostmount registry | the kernel is the truth for what is mounted |
+| Mount reconciliation | `mount-reconciliation` | **derived** observation (audit log) | outcomes include `revocation_pending` |
+| Events | `event` | outbox (notification only) | at-least-once; consumers re-read authority |
+| Health | `health` | observational | `ok`, `degraded` or `unavailable` |
+
+## Conventions
+
+- **Identifiers** are compatible with Spark Chat V2:
+  - 32-hex principal and project ids;
+  - `f_` + 20 hex for references;
+  - `s_`, `t_` + 32 hex for shares and trash entries.
+
+  New prefixes: `a_` (artifact), `e_` (event), `v_` (view), `m_` (mount entry).
+- **Timestamps** are UTC RFC 3339 with `Z`.
+- **Paths** are `fs_path` objects:
+  - `raw` holds the base64url (unpadded) bytes and is the only form accepted for operations;
+  - `text` holds the UTF-8 form, present only if the bytes decode.
+
+  This is how non-UTF-8 names survive JSON (spike S8). Unicode normalization is not applied: the bytes are the name.
+- **Errors** use `{"error": {"code", "message", "retryable?"}}`. Resources the acting principal may not see are always `404 not_found`.
+- **`additionalProperties: false`** applies to every platform record. Token claims are the exception, because they are open by nature.
+- **Versioning.** Routes are under `/v1/`. While the contracts are a draft (`0.x`), breaking changes are allowed and must be recorded in `docs/DECISIONS.md`. From `1.0`, a breaking change needs a new major version and a migration note.
+- **Cross-field rules** that JSON Schema cannot express are listed here and enforced by the services (tests arrive with their milestones):
+  - a share's owner and recipient differ;
+  - a project member appears once;
+  - `valid_until` is later than `generated_at`;
+  - a mount plan's `entry_id` and `container_path` are unique within the plan;
+  - a reference's `space_id` matches its identity's `fsid` root.
+
+## Reference resolution (identity semantics)
+
+From spike §9. These rules are proposed and are implemented in RI-3c.
+
+1. A reference stores `{space, last_path, identity (fsid, handle_type, handle, inode), snapshot, sha256?}`.
+2. **Resolve:**
+   - open `last_path` with a no-follow walk and compare the handle;
+   - if it matches, return the object;
+   - if it does not, never return the object at the path. Open the handle instead (only the storage service holds `CAP_DAC_READ_SEARCH`):
+     - if it opens inside the same space: update `last_path` and record a `renamed` transition (this also repairs spike F7);
+     - if it opens outside the space: set state `moved_out` and deny;
+     - if it is `ESTALE`: go to rule 3, or set state `deleted` and deny.
+3. **Content-replacing saves** (temp file plus rename, `sed -i`, vim) produce a new handle at the same path. Record `content_replaced` only when both hold:
+   - the old handle is `ESTALE`;
+   - the new object is a regular file of the same kind at the same path in the same space.
+
+   Never do it when the old handle still opens elsewhere (the spike F8 pattern).
+4. **File shares** are bound to `bound_identity`. A path match with a different identity is **deny**, and the share is `suspended` with `target_identity_mismatch` until the owner re-confirms. Folder shares are path-scoped by design.
+5. **Torn reads.** A hash or copy is valid only if the stat snapshot before and after are equal. Otherwise retry, then report `concurrent_change` (spike C4).
+6. A periodic scan only *marks* state. Deny-on-mismatch at use time is the enforcement.

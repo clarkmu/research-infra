@@ -1,0 +1,203 @@
+# Roadmap
+
+Each milestone is one assignment that can be completed and validated on its own.
+
+**Order.** The next milestone is the identity service (RI-1), as directed. No technical dependency forces another order: storage and mount work use synthetic principal ids and need nothing from Keycloak until RI-8.
+
+**Gate.** RI-2, the real host-level propagation test, must pass **before RI-5 (host mount service) can be accepted**. It needs an operator with sudo, so it can run in parallel with RI-1 and RI-3.
+
+## Rules for every milestone
+
+- **Data.** Synthetic data only, in `dev` or `acceptance` environments:
+  - disposable roots;
+  - container and Compose names prefixed `ri-dev-` or `ri-acc-`;
+  - label `org.research-infra.env`;
+  - only containers that carry the label are ever removed.
+- **Production stays untouched.**
+  - Never change Spark Chat or JupyterHub source, their services, databases, NAS trees, firewall rules or host packages, unless a milestone explicitly says otherwise *and* the operator approves.
+  - Run `scripts/production-snapshot.sh` before and after; the diff must be empty.
+- **Isolated tests:** `scripts/test.sh` passes, with no network, Docker or database access. Infrastructure tests are separate and invoked explicitly, as in Spark Chat.
+- **Spike regressions:** a spike regression test (`docs/SPIKE-FINDINGS.md`) closes a requirement only when it runs against the real implementation.
+- **Storage configuration:** every storage-touching milestone passes the hooks in `docs/STORAGE-CONFIGURATION.md`:
+  - it runs in both `external` and `local` modes with only the env file changed;
+  - it fails closed with no local-disk writes when a required mount or marker is wrong;
+  - overlapping roots are refused;
+  - container paths are identical across modes.
+- **Records:** update `docs/CURRENT-WORK.md` and `docs/DECISIONS.md`.
+
+---
+
+## RI-0: Repository foundation and contracts. **Done (this assignment)**
+
+| | |
+|---|---|
+| Scope | Repository structure; architecture and boundaries; contracts (JSON Schema, OpenAPI) with examples; spike findings register; storage configuration model and three env examples; roadmap; rollback requirements |
+| Dependencies | Audit, spike |
+| Deliverables | This repository at its first commit |
+| Acceptance | `scripts/test.sh` passes (contracts validate; valid and invalid examples behave; config rules hold); production snapshot unchanged |
+| Security | No secrets; no services |
+| Rollback | Delete the repository; nothing depends on it |
+| Exclusions | Any service implementation, deployment or integration |
+
+## RI-1: Identity service (next)
+
+Split into three small assignments.
+
+### RI-1a: Keycloak development deployment, realm as code
+
+| | |
+|---|---|
+| Scope | `identity/compose.yaml` (Keycloak + dedicated PostgreSQL, images pinned by digest, aarch64), `ri-dev` project; loopback-only port (proposed `127.0.0.1:8480`); realm `research` from a versioned import file (password policy, brute-force detection, admin-only `principal_id` user attribute, protocol mapper emitting `principal_id`, client roles); two test clients (`spark-chat-test`, `jupyterhub-test`) with code + PKCE; `RI_STATE_ROOT`-based data volume |
+| Dependencies | RI-0 |
+| Deliverables | Compose file, realm import, env template (`RI_IDENTITY_*`), `identity/README.md` runbook |
+| Acceptance | Start from empty state twice with identical realm; a scripted OIDC code + PKCE login of a synthetic user yields an ID token that validates against `contracts/schemas/token-claims.schema.json`; a user cannot read or write `principal_id` through the account console or API; 5 wrong passwords lock the account; Keycloak memory measured on the DGX |
+| Security | Admin console on loopback only; generated admin credential in a 0600 file under `RI_STATE_ROOT`; no production users; HTTP only on loopback in dev (TLS is RI-9) |
+| Rollback | `docker compose down -v` on the `ri-dev` project; no other effect |
+| Exclusions | Production deployment, TLS hostnames, UNC federation, any application change |
+
+### RI-1b: `research-admin` CLI
+
+| | |
+|---|---|
+| Scope | Host CLI over the Keycloak admin API: `principal create`, `show`, `list`, `disable` (disable + logout all sessions + outbox hook stub), `enable`, `set-username`, `grant`/`revoke` app roles, `link-external` (pre-registration only), `unlink`; `principal_id` generation (32-hex) and immutability checks; JSON output validated against `principal`, `identity-link` and `application-access` |
+| Dependencies | RI-1a |
+| Acceptance | Each command against `ri-dev` Keycloak; disable ends an active session (refresh fails) within the documented bound; `principal_id` unchanged by username rename; no auto-linking path exists (first-broker-login flow configured to refuse) |
+| Security | The CLI authenticates with a dedicated admin client (least-privilege realm-management roles), with its secret in 0600; audit log of every change |
+| Rollback | Remove the CLI; Keycloak state is disposable |
+| Exclusions | Importing real Spark Chat or JupyterHub accounts; password hash import |
+
+### RI-1c: Identity backup, restore and upgrade drill
+
+| | |
+|---|---|
+| Scope | `pg_dump` plus realm export script; restore into an empty `ri-acc` instance; documented upgrade procedure between two pinned Keycloak versions |
+| Acceptance | Restored realm issues tokens for the same principals with the same `principal_id`; the drill timed and recorded |
+| Rollback | Disposable |
+| Exclusions | Production backups |
+
+## RI-2: Host-level mount propagation validation (operator-run, gate for RI-5)
+
+| | |
+|---|---|
+| Scope | Re-run spike P1–P5 and D, R tests on the **real host mount namespace**, with sudo, against a disposable root and scratch: shared view tmpfs under a disposable `RI_VIEWS_ROOT`, container bound `rslave`, grants by a host root process using `open_tree` + `mount_setattr` + `move_mount`; verify flags in the container's mountinfo; the P3 legacy path must be shown unsafe and refused; home attach-then-bind flag retention (D-22) |
+| Dependencies | RI-0; operator with sudo; a maintenance window is not required (disposable resources only) |
+| Deliverables | `scripts/host-propagation-test/` (prepared by an agent, run by the operator), log, report |
+| Acceptance | P1, P2, P4 PASS on the host; P3 reproduced and refused by the procedure; flags (`ro,nosuid,nodev,nosymfollow`) verified inside an unprivileged JupyterLab container; revocation holders detected; cleanup leaves no mounts (`findmnt` diff) |
+| Security | Disposable paths only; never under an existing application root; cleanup script with `umount -R` of the disposable view root only |
+| Rollback | Cleanup script; a reboot also clears tmpfs views |
+| Exclusions | Installing the host mount service; touching `jupyterhub-dev` containers |
+| If it fails | Adopt the demonstrated injection fallback (D-10) and re-plan RI-5 |
+
+## RI-3: Storage service core
+
+Developed in research-infra by **copying** the relevant Spark Chat modules (root validation, `safefs`, file space, access) at a recorded commit. Spark Chat itself is not modified.
+
+### RI-3a: Storage engine and root validation
+
+| | |
+|---|---|
+| Scope | Package `storage/research_storage/`: configuration via `scripts/storage_config.py` logic; root validation for both modes (marker, `storage_id`, required mount by `mnt_id`, fstype, source; descriptor-relative operations); provisioning of the layout; listing with per-item support reasons; no-replace rename via `link`+`unlink` and directory lock protocol; `fs_path` bytes end to end; torn-read detection; failed-copy cleanup |
+| Dependencies | RI-0 |
+| Acceptance | Spark Chat's storage tests ported and passing; spike S4–S9, C1, C2, C4 as regressions on a disposable NFS root **and** a local root; with the required mount absent or the marker missing: zero files created anywhere (checked by a before/after tree listing of the underlying directory) |
+| Security | Runs as the data UID; no network; fail closed |
+| Rollback | Disposable roots |
+| Exclusions | API server, authorization, MongoDB |
+
+### RI-3b: Authorization model and API
+
+| | |
+|---|---|
+| Scope | MongoDB `research_storage` (isolated `ri-dev` mongod container under `RI_STATE_ROOT`, never the shared 27017); spaces, projects, membership, shares; the single `access` decision point (principal-keyed); Unix-socket API per `storage-v1.openapi.yaml`; service tokens plus `SO_PEERCRED`; principal-status mirror (stub source until RI-8); outbox |
+| Dependencies | RI-3a |
+| Acceptance | Response bodies validate against the contracts; another principal's resources return 404; revocation effective at the next request; stale status mirror means delegated access denied; token without `act_for_principals` refused; refuses to start against a database named `spark_chat` or `spark_chat_v2` |
+| Rollback | Disposable |
+| Exclusions | Mount plans, references, trash |
+
+### RI-3c: Stable file identity
+
+| | |
+|---|---|
+| Scope | Handle-bound references and file shares; resolver with `CAP_DAC_READ_SEARCH` (service container only); transitions; `ref.identity_mismatch` events |
+| Acceptance | Spike F1–F8 regressions: F2, F3, F8 now **deny**; F7 repaired; handles verified stable across a NAS client remount (Q-11) |
+| Security | The capability is confined to the storage container; containers lack it (I4 re-run) |
+| Exclusions | Periodic scanner beyond marking |
+
+### RI-3d: Centralized trash and uploads
+
+| | |
+|---|---|
+| Scope | Trash journal and physical trash outside mounted directories; restore never overwrites; purge; tus uploads staged under the persistent root |
+| Acceptance | C5, C8, C9 behaviours documented; trash and restore across both modes; references follow trash and restore |
+| Exclusions | Jupyter integration (RI-7) |
+
+## RI-4: Mount planning and events
+
+| | |
+|---|---|
+| Scope | `GET /v1/principals/{pid}/mount-plan` (Personal, home, projects rw/ro, folder shares ro, Generated) with `grants_version`, `valid_until` and stable `entry_id`; event delivery (poll plus push with retry) |
+| Dependencies | RI-3b, RI-3c |
+| Acceptance | Every plan validates against `mount-plan.schema.json` and its cross-field rules; flag rules hold for all bases; membership, share and archive changes increment `grants_version` and emit events; plan for a disabled principal is empty |
+| Exclusions | Applying plans |
+
+## RI-5: Host mount service
+
+| | |
+|---|---|
+| Scope | `hostmount/`: root host service (systemd unit, installation only with approval) on a Unix socket; views under `RI_VIEWS_ROOT`; derives home and scratch host paths from storage-config; attach with atomic flags; source handle check; container pinning by cgroup id and pidfd; mountinfo verification; reconciler (periodic plus poke); holder scan; escalation ladder (D-11); scratch creation, capacity checks, cleanup; reconciliation reports |
+| Dependencies | RI-4; **RI-2 PASS required for acceptance** |
+| Acceptance | Spike D1–D5, P1–P5, R1–R7, S1/S2, I1–I9, W2 against the real service in `ri-dev`; revocation within the documented bound with events disabled and with the service restarted mid-revocation; fail closed at `valid_until` when storage is stopped; a view is never created when the persistent root fails validation; scratch refused above the critical level |
+| Security | Small codebase; no network; no Docker socket; validates every source with `O_NOFOLLOW`; refuses requests from unknown peers |
+| Rollback | Stop the unit; `umount -R` views; nothing else depends on it until integration |
+| Exclusions | JupyterHub spawner changes |
+
+## RI-6: Generated Results
+
+| | |
+|---|---|
+| Scope | Store outputs once in `generated:<pid>` (0444, service-written) with `.provenance.json`; publication as an explicit copy to a project; withdrawal |
+| Dependencies | RI-3b; D-12 approval |
+| Acceptance | G1–G5 regressions; bytes stored once until published (byte count); manifest validates against `artifact-provenance` |
+| Exclusions | Spark Chat changes |
+
+## RI-7: Jupyter Server extension (integration client, tested in isolation)
+
+| | |
+|---|---|
+| Scope | `clients/jupyter/`: symlink-refusing guard for save, rename, copy, new and checkpoints under `/research`; delete to the storage trash API; checkpoint relocation; EROFS mapped to 403 |
+| Dependencies | RI-3d |
+| Acceptance | S3 refused, S3b, C5, C7, N6 regressions in a disposable container from the current student image (not modified); tests pinned to jupyter_server 2.21.x |
+| Exclusions | Changes to the student image or hub |
+
+## RI-8: Combined isolated acceptance environment
+
+| | |
+|---|---|
+| Scope | All services together in `ri-acc`, Keycloak principals, disposable JupyterLab containers spawned by a test spawner (not JupyterHub), both storage modes; NAS network probe from every research network; browser check (B1) |
+| Acceptance | End-to-end: login, then mount plan, then native Python/R/terminal access, then share and revoke within the bound, then trash and restore, then identity mismatch denied; SF-01 to SF-17 statuses updated with evidence |
+| Exclusions | Production applications |
+
+## RI-9: Operational readiness
+
+| | |
+|---|---|
+| Scope | Backups and restore drills (PostgreSQL, realm, MongoDB, NAS snapshot verification); health monitoring; scratch capacity monitoring and cleanup schedule; MongoDB authentication plan; TLS hostnames and reverse proxy plan; runbooks |
+| Acceptance | A restore drill from backups into `ri-acc` reproduces identical contracts-level state |
+| Exclusions | Production deployment itself (requires approval) |
+
+---
+
+## Future integration phases (out of scope until explicitly approved)
+
+Each phase needs:
+- the rollback prerequisites in `docs/DEPLOYMENT-AND-ROLLBACK.md`;
+- a maintenance window;
+- operator approval of every irreversible step.
+
+| Phase | Summary | Depends on |
+|---|---|---|
+| INT-1 | Spark Chat OIDC login and server-side sessions behind a configuration switch | RI-1, RI-9 (TLS) |
+| INT-2 | JupyterHub GenericOAuthenticator (`jupyterhub_username` claim) | RI-1, RI-9 |
+| INT-3 | Spark Chat files through the storage service; its storage-root setting retired (single root, D-21) | RI-3, RI-6, INT-1 |
+| INT-4 | JupyterHub spawner obtains views and binds from hostmount; its NAS root setting retired; extension installed | RI-5, RI-7, INT-2 |
+| INT-5 | Data and ownership migration (re-key usernames to principal ids, chown to data UID, homes) | INT-3, INT-4, verified backups |
+| INT-6 | UNC federation | UNC approval, RI-1 |

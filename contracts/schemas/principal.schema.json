@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/principal.schema.json",
+  "title": "Platform principal",
+  "description": "A person (or service account) on the platform. Authoritative record: the identity service (Keycloak user plus the administrator-only principal_id attribute). Every other component holds at most a cached mirror (see principal-status). Credentials are never part of any contract.",
+  "type": "object",
+  "required": ["principal_id", "username", "status", "kind", "created_at", "updated_at"],
+  "properties": {
+    "principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "username": {"$ref": "common.schema.json#/$defs/username"},
+    "display_name": {"type": "string", "maxLength": 200},
+    "email": {"type": "string", "maxLength": 254},
+    "kind": {"enum": ["person", "service"]},
+    "status": {
+      "description": "active: may authenticate. disabled: may not authenticate; all sessions revoked; data retained. Principals are never deleted and principal_id is never reused.",
+      "enum": ["active", "disabled"]
+    },
+    "application_handles": {
+      "description": "Immutable application-specific handles baked into existing physical names (e.g. the JupyterHub username naming NAS homes, containers and the registry). Set once by an operator.",
+      "type": "object",
+      "propertyNames": {"$ref": "common.schema.json#/$defs/application_id"},
+      "additionalProperties": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,31}$"}
+    },
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "updated_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "disabled_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "disabled_by": {"$ref": "common.schema.json#/$defs/actor"}
+  },
+  "allOf": [{"if": {"properties": {"status": {"const": "disabled"}}}, "then": {"required": ["disabled_at"]}}],
+  "additionalProperties": false
+}

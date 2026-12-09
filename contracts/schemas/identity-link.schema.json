@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/identity-link.schema.json",
+  "title": "Authentication identity linked to a principal",
+  "description": "How a principal can authenticate. A local identity is a username with a credential held only by the identity service. An external identity is an (issuer, subject) pair from an upstream provider (future: UNC). The subject must be the provider's persistent, non-reassignable identifier, never ONYEN or e-mail. Links are created only explicitly (administrator pre-registration or re-authentication with existing local credentials); never by matching usernames or e-mail. Authoritative in the identity service (Keycloak federated identity links).",
+  "type": "object",
+  "required": ["principal_id", "kind", "created_at", "created_by", "method", "state"],
+  "properties": {
+    "principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "kind": {"enum": ["local", "external"]},
+    "username": {"$ref": "common.schema.json#/$defs/username"},
+    "provider_alias": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,63}$"},
+    "issuer": {"type": "string", "minLength": 1, "maxLength": 512},
+    "subject": {"type": "string", "minLength": 1, "maxLength": 512},
+    "subject_attribute": {
+      "description": "Which upstream attribute the subject came from (e.g. SAML subject-id, pairwise-id, eduPersonUniqueId, OIDC sub).",
+      "type": "string", "maxLength": 128
+    },
+    "method": {"enum": ["local_account", "admin_preregistered", "reauthenticated_existing_local"]},
+    "state": {"enum": ["active", "revoked"]},
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "created_by": {"$ref": "common.schema.json#/$defs/actor"},
+    "revoked_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+  },
+  "allOf": [
+    {"if": {"properties": {"kind": {"const": "local"}}},
+     "then": {"required": ["username"], "properties": {"method": {"const": "local_account"}}, "not": {"anyOf": [{"required": ["issuer"]}, {"required": ["subject"]}]}}},
+    {"if": {"properties": {"kind": {"const": "external"}}},
+     "then": {"required": ["provider_alias", "issuer", "subject", "subject_attribute"], "properties": {"method": {"enum": ["admin_preregistered", "reauthenticated_existing_local"]}}}},
+    {"if": {"properties": {"state": {"const": "revoked"}}}, "then": {"required": ["revoked_at"]}}
+  ],
+  "additionalProperties": false
+}

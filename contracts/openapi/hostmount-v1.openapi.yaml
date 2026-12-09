@@ -1,0 +1,99 @@
+openapi: 3.1.0
+info:
+  title: research-hostmount local API
+  version: 0.1.0-draft
+  description: |
+    PROPOSED contract (milestone RI-0). Not implemented. Not accepted until the host-level
+    propagation test (RI-2) passes.
+
+    The host mount service is a small root process in the host mount namespace. It never
+    enters container namespaces in the preferred (propagation) model. Its API is a Unix
+    socket. It accepts the spawner (view lifecycle) and the storage service (reconcile
+    pokes), each identified by a bearer token plus SO_PEERCRED uid.
+
+    It makes NO authorization decisions. It applies the storage service's mount plan,
+    verifies source identity and effective flags, and reports observed state.
+servers:
+  - url: http://localhost/
+    description: Unix socket /run/research-infra/hostmount/api.sock
+security:
+  - serviceToken: []
+paths:
+  /v1/health:
+    get:
+      operationId: getHealth
+      security: []
+      responses:
+        '200': {description: Health, content: {application/json: {schema: {$ref: '../schemas/health.schema.json'}}}}
+  /v1/views:
+    post:
+      operationId: createView
+      summary: Create an empty per-container view (tmpfs, made shared) for a principal before container start
+      description: |
+        Returns the view, including binds. That is the complete list of host paths the spawner must bind:
+        the research view at /research (rslave), the persistent home and the private scratch. The
+        service derives every host path from the deployment storage configuration
+        (storage-config), so applications hold no storage-root setting. Container paths are fixed by
+        contract. Personal and home are attached before this call returns, so a new server never
+        starts without them. If the persistent root fails validation (marker, storage_id, required
+        mount), the call fails with 503 storage_unavailable. No path on the local disk is ever
+        substituted.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [principal_id, application], properties: {principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}, application: {$ref: '../schemas/common.schema.json#/$defs/application_id'}}, additionalProperties: false}}}
+      responses:
+        '201': {description: View, content: {application/json: {schema: {$ref: '../schemas/mount-view.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/views/{view_id}/container:
+    put:
+      operationId: bindViewToContainer
+      summary: Report the started container (pinned by id and cgroup id) so mountinfo flags can be verified inside it
+      parameters: [{$ref: '#/components/parameters/ViewId'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '../schemas/mount-view.schema.json#/properties/container'}}}
+      responses:
+        '200': {description: Bound view, content: {application/json: {schema: {$ref: '../schemas/mount-view.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/views/{view_id}:
+    get:
+      operationId: getView
+      parameters: [{$ref: '#/components/parameters/ViewId'}]
+      responses:
+        '200': {description: View, content: {application/json: {schema: {$ref: '../schemas/mount-view.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: removeView
+      summary: Detach everything and remove the view after its container has stopped
+      parameters: [{$ref: '#/components/parameters/ViewId'}]
+      responses:
+        '200': {description: Removed, content: {application/json: {schema: {$ref: '../schemas/mount-view.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/principals/{principal_id}/reconcile:
+    post:
+      operationId: reconcilePrincipal
+      summary: Poke; re-fetch the plan and reconcile every view of this principal now (sent by the storage service on events)
+      parameters: [{name: principal_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}]
+      responses:
+        '202': {description: Accepted; reconciliation runs asynchronously}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/views/{view_id}/reconciliations:
+    get:
+      operationId: listReconciliations
+      parameters: [{$ref: '#/components/parameters/ViewId'}]
+      responses:
+        '200': {description: Recent reports, content: {application/json: {schema: {type: object, required: [reports], properties: {reports: {type: array, items: {$ref: '../schemas/mount-reconciliation.schema.json'}}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    serviceToken: {type: http, scheme: bearer}
+  parameters:
+    ViewId:
+      name: view_id
+      in: path
+      required: true
+      schema: {$ref: '../schemas/common.schema.json#/$defs/view_id'}
+  responses:
+    Error:
+      description: Error
+      content: {application/json: {schema: {$ref: '../schemas/common.schema.json#/$defs/error'}}}

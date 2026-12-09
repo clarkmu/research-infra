@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/application-access.schema.json",
+  "title": "Application access grant",
+  "description": "Whether a principal may use an application and with which application roles. Authoritative in the identity service as OIDC client roles; applications receive them in tokens and must require the 'user' role. Application-specific configuration (JupyterHub resource profile, Spark Chat timezone) is NOT part of this contract and stays in the application. Access to an application never implies access to any storage space.",
+  "type": "object",
+  "required": ["principal_id", "application", "roles", "granted_at", "granted_by"],
+  "properties": {
+    "principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "application": {"$ref": "common.schema.json#/$defs/application_id"},
+    "roles": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"enum": ["user", "admin"]},
+      "contains": {"const": "user"}
+    },
+    "granted_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "granted_by": {"$ref": "common.schema.json#/$defs/actor"}
+  },
+  "additionalProperties": false
+}

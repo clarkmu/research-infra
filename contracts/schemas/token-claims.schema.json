@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/token-claims.schema.json",
+  "title": "ID token claims required by research applications",
+  "description": "The subset of an OIDC ID token (after signature, issuer, audience, expiry and nonce validation by the relying party) that applications may rely on. principal_id is the only identity key; sub is provider-internal and preferred_username is display/login only. Roles are emitted per client under resource_access (Keycloak layout).",
+  "type": "object",
+  "required": ["iss", "aud", "sub", "exp", "iat", "principal_id", "preferred_username", "resource_access"],
+  "properties": {
+    "iss": {"type": "string", "minLength": 1},
+    "aud": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}]},
+    "azp": {"type": "string"},
+    "sub": {"type": "string", "minLength": 1},
+    "exp": {"type": "integer"},
+    "iat": {"type": "integer"},
+    "auth_time": {"type": "integer"},
+    "nonce": {"type": "string"},
+    "sid": {"type": "string"},
+    "acr": {"type": "string"},
+    "principal_id": {"$ref": "common.schema.json#/$defs/principal_id"},
+    "preferred_username": {"$ref": "common.schema.json#/$defs/username"},
+    "name": {"type": "string"},
+    "email": {"type": "string"},
+    "jupyterhub_username": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
+    "resource_access": {
+      "type": "object",
+      "propertyNames": {"$ref": "common.schema.json#/$defs/application_id"},
+      "additionalProperties": {
+        "type": "object", "required": ["roles"],
+        "properties": {"roles": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}}
+      }
+    }
+  }
+}

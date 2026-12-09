@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/event.schema.json",
+  "title": "Infrastructure event",
+  "description": "Change notification delivered at least once from a durable outbox (no message broker). Consumers must be idempotent on event_id and must not treat an event as authority: on receipt they re-read the authoritative state (e.g. fetch a fresh mount plan). Events reduce latency; periodic reconciliation is the guarantee, so a lost event only delays, never prevents, revocation.",
+  "type": "object",
+  "required": ["event_id", "type", "occurred_at", "source", "principals"],
+  "properties": {
+    "event_id": {"$ref": "common.schema.json#/$defs/event_id"},
+    "type": {
+      "enum": [
+        "principal.disabled", "principal.enabled", "application_access.changed",
+        "project.member_added", "project.member_removed", "project.role_changed", "project.archived", "project.unarchived",
+        "share.created", "share.revoked", "share.suspended",
+        "item.trashed", "item.restored", "item.purged",
+        "ref.identity_mismatch",
+        "artifact.published", "artifact.withdrawn",
+        "mount.revocation_pending", "mount.revocation_overdue", "mount.verify_failed", "mount.fail_closed"
+      ]
+    },
+    "occurred_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "source": {"enum": ["identity", "storage", "hostmount"]},
+    "actor": {"$ref": "common.schema.json#/$defs/actor"},
+    "principals": {"description": "Principals whose effective access may have changed.", "type": "array", "items": {"$ref": "common.schema.json#/$defs/principal_id"}, "uniqueItems": true},
+    "grants_versions": {"type": "object", "propertyNames": {"$ref": "common.schema.json#/$defs/principal_id"}, "additionalProperties": {"type": "integer", "minimum": 1}},
+    "subject": {
+      "type": "object",
+      "properties": {
+        "space_id": {"$ref": "common.schema.json#/$defs/space_id"},
+        "project_id": {"$ref": "common.schema.json#/$defs/project_id"},
+        "share_id": {"$ref": "common.schema.json#/$defs/share_id"},
+        "ref_id": {"$ref": "common.schema.json#/$defs/ref_id"},
+        "trash_id": {"$ref": "common.schema.json#/$defs/trash_id"},
+        "artifact_id": {"$ref": "common.schema.json#/$defs/artifact_id"},
+        "view_id": {"$ref": "common.schema.json#/$defs/view_id"}
+      },
+      "additionalProperties": false
+    },
+    "detail": {"type": "object"}
+  },
+  "additionalProperties": false
+}

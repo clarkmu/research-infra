@@ -1,0 +1,278 @@
+openapi: 3.1.0
+info:
+  title: research-storage internal API
+  version: 0.1.0-draft
+  description: |
+    PROPOSED contract (milestone RI-0). Not implemented.
+
+    Internal API of the research storage service. It is served only on a Unix socket
+    (no TCP listener). Callers are trusted applications (Spark Chat, JupyterHub) and
+    the host mount service. They authenticate with a per-client bearer token, and the
+    service checks the socket peer's credentials (SO_PEERCRED) as a second factor.
+
+    **Acting principal.** User-facing operations carry the principal that the calling
+    application has already authenticated through OIDC, in X-Research-Principal. Only a
+    client whose token holds the act_for_principals capability may assert it (trusted
+    subsystem, decision D-05). Every request is authorized at the moment of use against
+    current records. Nothing is cached except the principal-status mirror, whose age is
+    bounded.
+
+    **Errors.** Anything the acting principal may not see is reported as 404 not_found,
+    never as 403. A write to a location the principal may only read is 403 read_only.
+
+    Paths are fs_path objects (raw bytes, base64url), so non-UTF-8 names round-trip.
+servers:
+  - url: http://localhost/
+    description: Unix socket /run/research-infra/storage/api.sock (host is ignored)
+security:
+  - serviceToken: []
+tags:
+  - name: health
+  - name: spaces
+  - name: files
+  - name: refs
+  - name: projects
+  - name: shares
+  - name: trash
+  - name: generated
+  - name: mounts
+  - name: events
+paths:
+  /v1/health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      security: []
+      responses:
+        '200': {description: Service health, content: {application/json: {schema: {$ref: '../schemas/health.schema.json'}}}}
+  /v1/spaces:
+    get:
+      tags: [spaces]
+      operationId: listSpaces
+      summary: Spaces the acting principal can use now (Personal, Generated, current projects)
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      responses:
+        '200':
+          description: Spaces
+          content: {application/json: {schema: {type: object, required: [spaces], properties: {spaces: {type: array, items: {$ref: '../schemas/space.schema.json'}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/spaces/{space_id}/entries:
+    get:
+      tags: [files]
+      operationId: listDirectory
+      summary: List one directory from the NAS (the NAS is authoritative for the tree)
+      description: Unsupported objects (symlinks, special files, multiply-linked files, unreadable entries) are reported per item with a reason. They never fail the whole listing (spike S5, S6, S7).
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {$ref: '#/components/parameters/SpaceId'}
+        - {name: path, in: query, required: false, description: 'base64url raw path; empty = root', schema: {$ref: '../schemas/common.schema.json#/$defs/base64url'}}
+      responses:
+        '200':
+          description: Entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, entries]
+                properties:
+                  path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, kind, supported]
+                      properties:
+                        name: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                        kind: {enum: [file, directory, symlink, special, unknown]}
+                        supported: {type: boolean}
+                        unsupported_reason: {enum: [symlink, special_file, multiply_linked, unreadable, mount_crossing, reserved_name]}
+                        snapshot: {$ref: '../schemas/common.schema.json#/$defs/stat_snapshot'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/spaces/{space_id}/operations:
+    post:
+      tags: [files]
+      operationId: fileOperation
+      summary: Mutating file operation (create folder, rename, move, copy)
+      description: |
+        Renames and moves never replace an existing target. Files use link() + unlink(),
+        because NFSv3 lacks RENAME_NOREPLACE (spike C1, C2). Directories use a lock-file
+        protocol. Copies use a torn-read check (spike C4). A failed folder copy removes its
+        staging directory (spike S6c). On conflict the result is 409 concurrent_change.
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/SpaceId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [op, path]
+              properties:
+                op: {enum: [mkdir, rename, move, copy]}
+                path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                target_space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}
+                target_path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}
+      responses:
+        '200': {description: Done}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/refs:
+    post:
+      tags: [refs]
+      operationId: createRef
+      summary: Create (or return) the stable reference for an object, capturing its physical identity
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [space_id, path], properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}}}}}
+      responses:
+        '200': {description: Reference, content: {application/json: {schema: {$ref: '../schemas/file-ref.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/refs/{ref_id}:
+    get:
+      tags: [refs]
+      operationId: resolveRef
+      summary: Authorize and resolve a reference now (deny on identity mismatch)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {name: ref_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}}]
+      responses:
+        '200': {description: Resolved, content: {application/json: {schema: {$ref: '../schemas/file-ref.schema.json'}}}}
+        '409': {description: 'Reference is stale, moved_out or deleted; the owner must re-confirm', content: {application/json: {schema: {$ref: '../schemas/common.schema.json#/$defs/error'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/refs/{ref_id}/content:
+    get:
+      tags: [refs]
+      operationId: readRefContent
+      summary: Stream authorized bytes, with identity and torn-read verification (used for sandbox staging)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {name: ref_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}}]
+      responses:
+        '200': {description: Bytes, content: {application/octet-stream: {schema: {type: string, contentMediaType: application/octet-stream}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects:
+    post:
+      tags: [projects]
+      operationId: createProject
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}, description: {type: string}}}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{project_id}/members:
+    put:
+      tags: [projects]
+      operationId: setMembers
+      summary: Add, change or remove members (owners only). Increments grants_version and emits events.
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [changes], properties: {changes: {type: array, items: {type: object, required: [principal_id, role], properties: {principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}, role: {enum: [owner, member, removed]}}}}}}}}
+      responses:
+        '200': {description: Updated project, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{project_id}/archive:
+    post:
+      tags: [projects]
+      operationId: archiveProject
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
+      responses:
+        '200': {description: Archived, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/shares:
+    post:
+      tags: [shares]
+      operationId: createShare
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [ref_id, recipient_principal_id], properties: {ref_id: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}, recipient_principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/shares/{share_id}:
+    delete:
+      tags: [shares]
+      operationId: revokeShare
+      parameters: [{$ref: '#/components/parameters/Principal'}, {name: share_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/share_id'}}]
+      responses:
+        '200': {description: Revoked, content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/trash:
+    post:
+      tags: [trash]
+      operationId: trashItem
+      summary: Move an item to the centralized recoverable trash (Spark Chat delete; JupyterLab delete integration)
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [space_id, path], properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}}}}}}
+      responses:
+        '201': {description: Trashed, content: {application/json: {schema: {$ref: '../schemas/trash-entry.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      tags: [trash]
+      operationId: listTrash
+      parameters: [{$ref: '#/components/parameters/Principal'}, {name: space_id, in: query, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/space_id'}}]
+      responses:
+        '200': {description: Entries, content: {application/json: {schema: {type: object, required: [entries], properties: {entries: {type: array, items: {$ref: '../schemas/trash-entry.schema.json'}}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/trash/{trash_id}/restore:
+    post:
+      tags: [trash]
+      operationId: restoreTrash
+      parameters: [{$ref: '#/components/parameters/Principal'}, {name: trash_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/trash_id'}}]
+      responses:
+        '200': {description: Restored (never over an existing name), content: {application/json: {schema: {$ref: '../schemas/trash-entry.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/generated:
+    post:
+      tags: [generated]
+      operationId: storeGeneratedArtifact
+      summary: Store a computation's outputs once in the owner's generated space, with a provenance manifest
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      requestBody:
+        required: true
+        content: {multipart/form-data: {schema: {type: object, required: [provenance], properties: {provenance: {$ref: '../schemas/artifact-provenance.schema.json'}, files: {type: array, items: {type: string, contentMediaType: application/octet-stream}}}}}}
+      responses:
+        '201': {description: Stored, content: {application/json: {schema: {$ref: '../schemas/artifact-provenance.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/principals/{principal_id}/mount-plan:
+    get:
+      tags: [mounts]
+      operationId: getMountPlan
+      summary: Desired mount state (derived authorization decision) for one principal
+      description: Only clients with the read_mount_plans capability (the host mount service) may call this. The response is computed fresh. The caller must not use it after valid_until.
+      parameters: [{name: principal_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}]
+      responses:
+        '200': {description: Plan, content: {application/json: {schema: {$ref: '../schemas/mount-plan.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/events:
+    get:
+      tags: [events]
+      operationId: pollEvents
+      summary: Outbox read for consumers that poll (at-least-once; acknowledge by cursor)
+      parameters: [{name: after, in: query, required: false, schema: {type: string}}]
+      responses:
+        '200': {description: Events, content: {application/json: {schema: {type: object, required: [events, cursor], properties: {events: {type: array, items: {$ref: '../schemas/event.schema.json'}}, cursor: {type: string}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: Per-client static token from a 0600 env file, compared in constant time; the token maps to a client id and capabilities. The socket peer uid must also match the client's configured uid.
+  parameters:
+    Principal:
+      name: X-Research-Principal
+      in: header
+      required: true
+      description: Acting principal, authenticated by the calling application.
+      schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}
+    SpaceId:
+      name: space_id
+      in: path
+      required: true
+      schema: {$ref: '../schemas/common.schema.json#/$defs/space_id'}
+    ProjectId:
+      name: project_id
+      in: path
+      required: true
+      schema: {$ref: '../schemas/common.schema.json#/$defs/project_id'}
+  responses:
+    Error:
+      description: Error
+      content: {application/json: {schema: {$ref: '../schemas/common.schema.json#/$defs/error'}}}
