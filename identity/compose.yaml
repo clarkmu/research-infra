@@ -1,0 +1,122 @@
+# research-infra identity service: Keycloak + dedicated PostgreSQL (RI-1a).
+#
+# Development and acceptance only. Do not run this file directly: use identity/bin/ri-identity,
+# which validates the env file, prepares the state directories and secrets, and refuses
+# production. Every value below comes from the env file (RI_*) or the generated secret
+# files under $RI_STATE_ROOT/identity/secrets/; nothing site-specific or secret is committed.
+#
+# Images are pinned by multi-arch index digest (linux/arm64 verified on the DGX Spark).
+# See identity/README.md "Versions" before changing them.
+
+name: ${RI_IDENTITY_PROJECT:?RI_IDENTITY_PROJECT is required}
+
+x-labels: &labels
+  org.research-infra.env: ${RI_ENVIRONMENT:?RI_ENVIRONMENT is required}
+  org.research-infra.component: identity
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    # PostgreSQL 17.12 (alpine 3.25), index digest of 2026-12-08.
+    image: docker.io/library/postgres:17.12-alpine3.25@sha256:6317944d81b1119052f9ebacec92ed738d545f44a543ab7898d083f9591db5e5
+    container_name: ${RI_IDENTITY_PROJECT}-postgres
+    labels: *labels
+    # Runs as the owner of the state directory, so the data stays removable without sudo.
+    user: "${RI_IDENTITY_DB_UID:?set by ri-identity}:${RI_IDENTITY_DB_GID:?set by ri-identity}"
+    env_file:
+      - ${RI_STATE_ROOT:?RI_STATE_ROOT is required}/identity/secrets/postgres.env
+    environment:
+      POSTGRES_USER: keycloak
+      POSTGRES_DB: keycloak
+      PGDATA: /var/lib/postgresql/data/pgdata
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=trust --encoding=UTF8"
+    volumes:
+      - ${RI_STATE_ROOT}/identity/postgres:/var/lib/postgresql/data
+    networks: [db]
+    # No published port: reachable only from Keycloak on the internal network.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "keycloak", "-d", "keycloak", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    shm_size: 128m
+    mem_limit: ${RI_IDENTITY_DB_MEM_LIMIT:-512m}
+    cpus: ${RI_IDENTITY_DB_CPUS:-1.0}
+    pids_limit: 200
+    stop_grace_period: 60s
+    restart: unless-stopped
+    logging: *logging
+
+  keycloak:
+    # Keycloak 26.8.2, index digest of 2026-12-07.
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
+    container_name: ${RI_IDENTITY_PROJECT}-keycloak
+    labels: *labels
+    # 'start' (production mode) on PostgreSQL. --import-realm imports realm/*.json only when the
+    # realm does not exist yet: a restart never overwrites accounts or configuration.
+    command: ["start", "--import-realm"]
+    env_file:
+      - ${RI_STATE_ROOT}/identity/secrets/keycloak.env
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: keycloak
+      # Plain HTTP is acceptable only because the port is bound to loopback (TLS is RI-9).
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_PORT: "8080"
+      KC_HOSTNAME: http://127.0.0.1:${RI_IDENTITY_HTTP_PORT:?RI_IDENTITY_HTTP_PORT is required}
+      KC_HOSTNAME_STRICT: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "false"
+      # Single node: no cluster discovery traffic.
+      KC_CACHE: local
+      KC_LOG_LEVEL: info
+    volumes:
+      - ./realm:/opt/keycloak/data/import:ro
+    ports:
+      # Loopback only. The address is fixed here on purpose and is not configurable.
+      - "127.0.0.1:${RI_IDENTITY_HTTP_PORT}:8080"
+    networks: [db, edge]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The image has no curl: ask the management interface (port 9000, not published) with bash.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          read -r status <&3 && [[ "$$status" == *" 200 "* ]]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${RI_IDENTITY_KC_MEM_LIMIT:-1536m}
+    cpus: ${RI_IDENTITY_KC_CPUS:-2.0}
+    pids_limit: 512
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  # Database network: internal, no route outside the two containers.
+  db:
+    name: ${RI_IDENTITY_PROJECT}-db
+    internal: true
+    labels: *labels
+  # Network carrying the loopback-published Keycloak port.
+  edge:
+    name: ${RI_IDENTITY_PROJECT}-edge
+    labels: *labels

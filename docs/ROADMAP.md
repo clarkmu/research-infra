@@ -27,7 +27,7 @@ Each milestone is one assignment that can be completed and validated on its own.
 
 ---
 
-## RI-0: Repository foundation and contracts. **Done (this assignment)**
+## RI-0: Repository foundation and contracts. **Done**
 
 | | |
 |---|---|
@@ -39,11 +39,13 @@ Each milestone is one assignment that can be completed and validated on its own.
 | Rollback | Delete the repository; nothing depends on it |
 | Exclusions | Any service implementation, deployment or integration |
 
-## RI-1: Identity service (next)
+## RI-1: Identity service (in progress)
 
 Split into three small assignments.
 
-### RI-1a: Keycloak development deployment, realm as code
+### RI-1a: Keycloak development deployment, realm as code. **Done (2026-12-09)**
+
+**Result.** `identity/` (runbook in `identity/README.md`): Keycloak 26.8.2 + PostgreSQL 17.12 on `127.0.0.1:8480`, realm `research` as code, synthetic accounts, 17 live acceptance checks and a lifecycle test, all passing; offline checks in `scripts/test.sh`. Additions beyond the plan, for approval: a Keycloak-side per-application gate (D-26, with lockout side effect L-03), the `account_type` attribute (D-27), administrator-only username edits (D-30), access-token audience (D-31). Measured: Keycloak 664 MiB idle, PostgreSQL 54 MiB, 53 MB database, ~32 s to healthy from empty state.
 
 | | |
 |---|---|
@@ -55,11 +57,11 @@ Split into three small assignments.
 | Rollback | `docker compose down -v` on the `ri-dev` project; no other effect |
 | Exclusions | Production deployment, TLS hostnames, UNC federation, any application change |
 
-### RI-1b: `research-admin` CLI
+### RI-1b: `research-admin` CLI (next)
 
 | | |
 |---|---|
-| Scope | Host CLI over the Keycloak admin API: `principal create`, `show`, `list`, `disable` (disable + logout all sessions + outbox hook stub), `enable`, `set-username`, `grant`/`revoke` app roles, `link-external` (pre-registration only), `unlink`; `principal_id` generation (32-hex) and immutability checks; JSON output validated against `principal`, `identity-link` and `application-access` |
+| Scope | Host CLI over the Keycloak admin API: `principal create`, `show`, `list`, `disable` (disable + logout all sessions + outbox hook stub), `enable`, `set-username`, `grant`/`revoke` app roles, `link-external` (pre-registration only), `unlink`; `principal_id` generation (32-hex) and immutability checks; JSON output validated against `principal`, `identity-link` and `application-access`. **From RI-1a:** the only creation path (draw id, check uniqueness with `?q=principal_id:`, create with `principal_id` and `account_type` in one call); refuse any change to an existing `principal_id`; an append-only audit log that supplies `disabled_at`, `granted_at` and `granted_by`, which Keycloak does not record (L-08, Q-19); a dedicated least-privilege admin client in realm `research` replacing the bootstrap client (L-04); decide the gate (Q-17) and password values (Q-18); reuse `identity/scripts/kc.py` |
 | Dependencies | RI-1a |
 | Acceptance | Each command against `ri-dev` Keycloak; disable ends an active session (refresh fails) within the documented bound; `principal_id` unchanged by username rename; no auto-linking path exists (first-broker-login flow configured to refuse) |
 | Security | The CLI authenticates with a dedicated admin client (least-privilege realm-management roles), with its secret in 0600; audit log of every change |

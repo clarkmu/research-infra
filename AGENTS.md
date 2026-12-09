@@ -31,7 +31,8 @@ For Claude Code, Codex and human contributors. Read `docs/CURRENT-WORK.md` first
 
 `scripts/test.sh` runs the isolated suite: contract validation plus unit tests, with an isolation guard that refuses network, Docker and container engines.
 
-Infrastructure tests arrive with their milestones and are invoked explicitly.
+Infrastructure tests arrive with their milestones and are invoked explicitly:
+- identity (RI-1a): `identity/bin/ri-identity test` against the running dev service; `identity/bin/ri-identity lifecycle-test --yes` (destroys and recreates the dev identity state).
 
 ## Workflow
 

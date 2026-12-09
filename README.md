@@ -10,15 +10,16 @@ No FUSE, no per-user POSIX ACLs, no orchestration system.
 
 ## Current status
 
-**Milestone RI-0 (repository foundation and contracts) is complete. No service is implemented or deployed.** Neither application has been integrated or changed.
+**RI-0 (foundation and contracts) and RI-1a (development identity service) are complete.** A development Keycloak runs on `127.0.0.1:8480` with synthetic accounts and synthetic clients only. Neither application has been integrated or changed.
 
 | Area | State |
 |---|---|
 | Architecture, boundaries, authority | `docs/ARCHITECTURE.md` (proposed) |
-| Contracts | 18 JSON Schemas, 2 OpenAPI documents, 62 examples; validated offline (`scripts/test.sh`) |
+| Contracts | 18 JSON Schemas, 2 OpenAPI documents, 64 examples; validated offline (`scripts/test.sh`) |
+| Identity (RI-1a) | Keycloak + PostgreSQL dev deployment, realm as code, live acceptance tests (`identity/README.md`) |
 | Storage configuration | Explicit storage modes, fail-closed rules, 3 environment examples (`docs/STORAGE-CONFIGURATION.md`, `deploy/env/`) |
 | Spike findings | Tracked requirements SF-01 to SF-17 (`docs/SPIKE-FINDINGS.md`); none implemented |
-| Roadmap | `docs/ROADMAP.md`. **Next: RI-1a, the identity service.** RI-2, the host propagation test, needs an operator with sudo and gates RI-5. |
+| Roadmap | `docs/ROADMAP.md`. **Next: RI-1b, the `research-admin` CLI.** RI-2, the host propagation test, needs an operator with sudo and gates RI-5. |
 | Deployment and rollback | `docs/DEPLOYMENT-AND-ROLLBACK.md` (plan) |
 | Decisions and open questions | `docs/DECISIONS.md` |
 
@@ -47,7 +48,8 @@ Mermaid diagrams (components, spawn and grant, revocation, login) are in `docs/A
 
 ```text
 contracts/    schemas/ (JSON Schema 2020-12), openapi/ (3.1), examples/{valid,invalid}/
-identity/     Keycloak deployment, realm as code, research-admin CLI          (RI-1)
+identity/     Keycloak deployment (compose.yaml), realm as code (realm/), operator script
+              (bin/ri-identity), live tests (scripts/); research-admin CLI         (RI-1)
 storage/      research storage service                                         (RI-3, RI-4, RI-6)
 hostmount/    host mount service                                               (RI-5, gated by RI-2)
 clients/      vendored storage/hostmount clients, Jupyter Server extension     (RI-3b, RI-5, RI-7)
@@ -69,6 +71,7 @@ docs/         ARCHITECTURE, STORAGE-CONFIGURATION, SPIKE-FINDINGS, ROADMAP,
 scripts/test.sh                                      # contracts + unit tests (offline)
 scripts/storage_config.py deploy/env/dev-isolated.env.example
 scripts/production-snapshot.sh > before.txt           # read-only; diff after each assignment
+identity/bin/ri-identity up | status | test | down    # dev identity service (infrastructure tests)
 ```
 
 Requirements: Python ≥ 3.12, jsonschema ≥ 4.10, PyYAML (the system packages on the DGX suffice).

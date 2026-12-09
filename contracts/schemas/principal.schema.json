@@ -11,6 +11,10 @@
     "display_name": {"type": "string", "maxLength": 200},
     "email": {"type": "string", "maxLength": 254},
     "kind": {"enum": ["person", "service"]},
+    "account_type": {
+      "description": "Administrative category, set only by an administrator (Keycloak admin-only attribute account_type). research: a research user, including external collaborators who have only local credentials; demo: a locally managed demonstration account; administrative: a platform administrator. It records intent and never grants application or storage access by itself. Independent of how the principal authenticates (identity-link).",
+      "enum": ["research", "demo", "administrative"]
+    },
     "status": {
       "description": "active: may authenticate. disabled: may not authenticate; all sessions revoked; data retained. Principals are never deleted and principal_id is never reused.",
       "enum": ["active", "disabled"]

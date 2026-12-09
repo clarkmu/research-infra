@@ -1,0 +1,12 @@
+{
+  "why": "account_type is a closed administrative category; 'guest' is not one of research, demo, administrative",
+  "instance": {
+    "principal_id": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",
+    "username": "guest1",
+    "kind": "person",
+    "account_type": "guest",
+    "status": "active",
+    "created_at": "2026-12-09T12:00:00Z",
+    "updated_at": "2026-12-09T12:00:00Z"
+  }
+}

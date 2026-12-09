@@ -1,6 +1,6 @@
 # Deployment and rollback
 
-**Status:** plan only. Nothing is deployed.
+**Status:** plan, except the development identity service (RI-1a), which is deployed in `dev` (`identity/README.md`).
 
 ## Independent operation
 
@@ -15,11 +15,11 @@ The infrastructure must run, and be accepted, **before either application is int
 | `acceptance` | Milestone acceptance, restore drills | `ri-acc-*`, `org.research-infra.env=acceptance` | A copy of the DGX example with a disposable acceptance root | Synthetic |
 | `production` | Only after approval | `ri-*`, `org.research-infra.env=production` | `deploy/env/dgx-spark-nas.env.example` once completed | Real |
 
-**Ports:** loopback only. Proposed Keycloak ports are `8480` (dev) and `18480` (acceptance); they were free on 2026-12-09. The storage and host mount services listen only on Unix sockets. Nothing is published beyond `127.0.0.1` before TLS (RI-9).
+**Ports:** loopback only. Keycloak uses `8480` (dev, in use since RI-1a) and `18480` (acceptance, proposed); both were free on 2026-12-09. The storage and host mount services listen only on Unix sockets. Nothing is published beyond `127.0.0.1` before TLS (RI-9).
 
 | Component | How it runs | Why |
 |---|---|---|
-| Identity | Docker Compose (Keycloak + PostgreSQL), `restart: unless-stopped` | Ordinary containers |
+| Identity | Docker Compose (Keycloak + PostgreSQL), `restart: unless-stopped`; `identity/compose.yaml` via `identity/bin/ri-identity` (RI-1a) | Ordinary containers |
 | Storage service | Docker Compose. One container as the data UID with `CAP_DAC_READ_SEARCH` only, binding the persistent root with `rslave`, the state root, and the socket directory | Same pattern as Spark Chat's API container, without the Docker socket |
 | MongoDB (`research_storage`) | Docker Compose, dedicated `mongod` with authentication, data under `RI_STATE_ROOT` | Avoids the shared, unauthenticated 27017 (audit §13) |
 | Host mount service | **Host systemd service** (root, host mount namespace) | It must create mounts in the host namespace for propagation. A container would need `--privileged` plus host mount namespace, which is no smaller. Installing it is a host-level change that needs approval (RI-5). |
