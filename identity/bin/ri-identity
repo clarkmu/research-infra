@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Operator script for the research-infra identity service (Keycloak + PostgreSQL), RI-1a.
+# Operator script for the research-infra identity service (Keycloak + PostgreSQL), RI-1a/RI-1b.
 #
 #   identity/bin/ri-identity [--env FILE] COMMAND
 #
 # Commands:
 #   init        validate the env file; create state directories and secrets (never overwrites)
-#   up          init, then start both containers and wait until healthy
+#   up          init, start both containers, wait until healthy, then configure
 #   down        stop and remove the containers and networks; state is kept
 #   restart     down, then up
 #   status      containers, health, published ports, realm discovery
 #   logs [SVC]  recent logs (SVC: keycloak or postgres); extra args go to 'docker compose logs'
+#   configure   (bootstrap) migrate realm 'research' to the current version, reconcile the
+#               least-privilege research-admin client, provision its secret (idempotent)
+#   admin-client status|rotate   the research-admin client; rotate replaces its secret
 #   admin       print the bootstrap administrator credentials (0600 file) and console URL
-#   seed        create the synthetic test accounts (idempotent; never modifies existing users)
+#               (recovery and maintenance only; routine administration uses research-admin)
+#   research-admin ...   account administration CLI (identity/bin/research-admin)
+#   seed        create the synthetic test accounts with research-admin (idempotent)
 #   test        run the live acceptance tests against the running service
 #   lifecycle-test --yes   DESTRUCTIVE: restart persistence, two deployments from empty state,
-#               realm fingerprint comparison, acceptance with memory sampling
+#               realm fingerprint comparison, acceptance with memory sampling. Refuses a realm
+#               that holds accounts other than synthetic ones (synth-*, t-*).
 #   measure     print image sizes, state size and container memory
 #   destroy     down, then delete $RI_STATE_ROOT/identity (asks for confirmation; --yes to skip)
 #   compose ... any other 'docker compose' command on this project
@@ -109,9 +115,19 @@ case "$CMD" in
     compose up -d --wait --wait-timeout 300
     awk -v s="$start" -v e="$EPOCHREALTIME" -v u="$BASE_URL" \
       'BEGIN { printf "identity service healthy in %.1f s; realm %s/realms/research\n", e - s, u }'
+    python3 -I "$HERE/scripts/configure.py" apply
     ;;
   down) compose down ;;
   restart) compose down; init; compose up -d --wait --wait-timeout 300 ;;
+  configure) python3 -I "$HERE/scripts/configure.py" apply ;;
+  admin-client)
+    case "${1:-status}" in
+      status) python3 -I "$HERE/scripts/configure.py" status ;;
+      rotate) python3 -I "$HERE/scripts/configure.py" rotate ;;
+      *) die "admin-client: status or rotate" ;;
+    esac
+    ;;
+  research-admin) exec python3 -I "$HERE/scripts/research_admin.py" "$@" ;;
   status)
     compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
     printf '\nrealm discovery: '

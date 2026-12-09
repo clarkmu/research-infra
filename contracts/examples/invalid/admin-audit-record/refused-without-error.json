@@ -1,0 +1,28 @@
+{
+  "why": "refused, failed and partial results say why",
+  "instance": {
+    "seq": 7,
+    "record_id": "ar_77777777777777777777777777777777",
+    "op_id": "op_88888888888888888888888888888888",
+    "phase": "result",
+    "recorded_at": "2026-12-09T12:00:00.000Z",
+    "operation": "principal.create",
+    "actor": {
+      "kind": "operator",
+      "name": "alice-admin"
+    },
+    "via": {
+      "tool": "research-admin",
+      "client_id": "research-admin",
+      "os_user": "operator",
+      "host": "dgx"
+    },
+    "target": {
+      "username": "alice",
+      "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "detail": {},
+    "prev_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "outcome": "refused"
+  }
+}

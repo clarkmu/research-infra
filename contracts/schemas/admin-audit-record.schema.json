@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/admin-audit-record.schema.json",
+  "title": "Identity administration audit record",
+  "description": "One line of the identity service's administrative audit journal ($RI_STATE_ROOT/identity/audit/journal.jsonl), written by research-admin (RI-1b). Authoritative for WHEN and BY WHOM an administrative change was made (it supplies principal.disabled_at/disabled_by, application-access.granted_at/granted_by and identity-link.created_at/created_by, which Keycloak does not record); Keycloak stays authoritative for the current state. Each operation writes an intent before it changes Keycloak and a result afterwards: an intent without a result is an interrupted operation. prev_sha256 chains each record to the previous line (tamper-evident, not tamper-proof). Never contains passwords, secrets or tokens.",
+  "type": "object",
+  "required": [
+    "seq",
+    "record_id",
+    "op_id",
+    "phase",
+    "recorded_at",
+    "operation",
+    "actor",
+    "via",
+    "target",
+    "detail",
+    "prev_sha256"
+  ],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "record_id": {
+      "type": "string",
+      "pattern": "^ar_[0-9a-f]{32}$"
+    },
+    "op_id": {
+      "type": "string",
+      "pattern": "^op_[0-9a-f]{32}$"
+    },
+    "parent_op": {
+      "description": "The operation this one belongs to (e.g. a grant made by create --grant).",
+      "type": "string",
+      "pattern": "^op_[0-9a-f]{32}$"
+    },
+    "phase": {
+      "enum": [
+        "intent",
+        "result"
+      ]
+    },
+    "recorded_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "operation": {
+      "enum": [
+        "principal.create",
+        "principal.adopt",
+        "principal.rename",
+        "principal.password_reset",
+        "principal.unlock",
+        "principal.disable",
+        "principal.enable",
+        "application_access.grant",
+        "application_access.revoke",
+        "identity_link.link",
+        "identity_link.unlink",
+        "principal.test_cleanup_delete"
+      ]
+    },
+    "actor": {
+      "description": "The responsible administrator (self-asserted operator name; all operators share the research-admin client).",
+      "$ref": "common.schema.json#/$defs/actor"
+    },
+    "via": {
+      "type": "object",
+      "required": [
+        "tool",
+        "client_id"
+      ],
+      "properties": {
+        "tool": {
+          "const": "research-admin"
+        },
+        "client_id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "os_user": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "host": {
+          "type": "string",
+          "maxLength": 255
+        }
+      },
+      "additionalProperties": false
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "principal_id": {
+          "$ref": "common.schema.json#/$defs/principal_id"
+        },
+        "keycloak_id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ref": {
+          "description": "The account reference as given, when it could not be resolved.",
+          "type": "string",
+          "maxLength": 80
+        }
+      },
+      "additionalProperties": false
+    },
+    "outcome": {
+      "enum": [
+        "succeeded",
+        "partial",
+        "failed",
+        "refused",
+        "no_change"
+      ]
+    },
+    "detail": {
+      "description": "Non-secret metadata of the operation (reason, application, roles, provider and subject, ...). Secret-looking keys are refused by the writer at every depth.",
+      "type": "object",
+      "propertyNames": {
+        "not": {
+          "pattern": "^(password|passwords|new_password|secret|client_secret|token|access_token|refresh_token|id_token|credential|credentials|value|generated_password)$"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "additionalProperties": false
+    },
+    "prev_sha256": {
+      "description": "SHA-256 of the previous journal line; 64 zeros for the first record.",
+      "$ref": "common.schema.json#/$defs/sha256"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "phase": {
+            "const": "result"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "outcome"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "outcome"
+              ]
+            },
+            {
+              "required": [
+                "error"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "enum": [
+              "failed",
+              "refused",
+              "partial"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "error"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false
+}

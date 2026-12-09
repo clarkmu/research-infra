@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# Lifecycle acceptance for the RI-1a identity service. DESTRUCTIVE to the identity state of the
-# configured (dev/acceptance) environment: it destroys and recreates it twice.
+# Lifecycle acceptance for the identity service (RI-1a, extended in RI-1b). DESTRUCTIVE to the identity
+# state of the configured environment: it destroys and recreates it twice. Run it in a disposable
+# acceptance environment (ri-acc-*). It refuses a realm that holds any account other than the
+# synthetic ones (synth-*, t-*), so it can never destroy operator-created accounts.
 #
 #   identity/bin/ri-identity lifecycle-test --yes
 #
 #  1. persistence across a full restart (containers removed and recreated): users, ids,
-#     principal_ids and an administrator's realm change survive; the realm file is NOT re-imported;
-#  2. repeatable deployment: two deployments from empty state yield an identical normalized
-#     realm configuration (fingerprint), and identical to the one before;
+#     principal_ids, status and an administrator's realm change survive; the realm file is NOT
+#     re-imported; the audit journal is unchanged and consistent with Keycloak (research-admin
+#     verify); the research-admin client's provisioned secret still works;
+#  2. repeatable deployment: two deployments from empty state ('up' includes 'configure') yield an
+#     identical normalized realm configuration (fingerprint), identical to the one before (which,
+#     for a realm created by RI-1a and migrated by 'configure', proves the migration);
 #  3. memory sampled while the acceptance suite runs on the final deployment.
 #
 # Leaves a freshly seeded, running deployment. Results in $RI_STATE_ROOT/reports/identity/.
@@ -25,7 +30,7 @@ snapshot_users() {  # username keycloak-id principal_id enabled, sorted
 import sys
 sys.path.insert(0, __import__("os").environ["RI_IDENTITY_SCRIPTS"])
 import kc
-a = kc.Admin()
+a = kc.Admin.bootstrap()
 rows = sorted((u["username"], u["id"], u.get("attributes", {}).get("principal_id", ["-"])[0], str(u["enabled"]))
               for u in a.get(f"{kc.REALM}/users?max=1000&briefRepresentation=false"))
 open(sys.argv[1], "w").write("".join(" ".join(r) + "\n" for r in rows))
@@ -36,7 +41,7 @@ set_display_name() {
 import sys
 sys.path.insert(0, __import__("os").environ["RI_IDENTITY_SCRIPTS"])
 import kc
-kc.Admin().call("PUT", kc.REALM, {"displayName": sys.argv[1]})
+kc.Admin.bootstrap().call("PUT", kc.REALM, {"displayName": sys.argv[1]})
 EOF
 }
 display_name() {
@@ -44,7 +49,7 @@ display_name() {
 import sys
 sys.path.insert(0, __import__("os").environ["RI_IDENTITY_SCRIPTS"])
 import kc
-print(kc.Admin().get(kc.REALM)["displayName"])
+print(kc.Admin.bootstrap().get(kc.REALM)["displayName"])
 EOF
 }
 export RI_IDENTITY_SCRIPTS="$HERE/scripts"
@@ -52,14 +57,27 @@ mkdir -p -m 700 "$REPORTS"
 OUT="$REPORTS/lifecycle-$(date -u +%Y%m%dT%H%M%SZ).txt"
 exec > >(tee "$OUT") 2>&1
 
-log "precondition: service running and seeded"
+log "precondition: service running, configured and seeded; only synthetic accounts"
 $RI status >/dev/null
+python3 -I - <<'EOF'
+import sys
+sys.path.insert(0, __import__("os").environ["RI_IDENTITY_SCRIPTS"])
+import kc
+names = [u["username"] for u in kc.Admin.bootstrap().get(f"{kc.REALM}/users?max=10000")]
+foreign = [n for n in names if not (n.startswith("synth-") or n.startswith("t-"))]
+if foreign:
+    sys.exit(f"[lifecycle] REFUSED: the realm holds non-synthetic accounts {foreign[:5]}; "
+             "run the lifecycle test in a disposable acceptance environment")
+EOF
+$RI configure >/dev/null
 $RI seed >/dev/null
 $RI test --fingerprint "$TMP/f0.json" > "$TMP/f0"
 log "fingerprint before: $(cat "$TMP/f0")"
 
 log "1. persistence across restart"
 snapshot_users "$TMP/users-before"
+JOURNAL="$RI_IDENTITY_STATE/audit/journal.jsonl"
+sha_before="$(sha256sum "$JOURNAL" | cut -d' ' -f1)"
 set_display_name "Research (development) restart-marker"
 $RI restart >/dev/null 2>&1
 snapshot_users "$TMP/users-after"
@@ -74,6 +92,12 @@ fi
 docker logs "$PROJECT-keycloak" 2>&1 | grep -E "Realm 'research' already exists|Import finished|IGNORE_EXISTING" | tail -3 || true
 set_display_name "Research (development)"
 $RI test --only login_code_pkce > "$TMP/t1" && log "PASS login after restart" || { cat "$TMP/t1"; exit 1; }
+[[ "$(sha256sum "$JOURNAL" | cut -d' ' -f1)" == "$sha_before" ]] && log "PASS audit journal unchanged by the restart" \
+  || { log "FAIL audit journal changed across restart"; exit 1; }
+"$HERE/bin/research-admin" --env "$RI_ENV_FILE" verify > "$TMP/v1" \
+  && log "PASS research-admin verify after restart (admin client secret persisted): $(head -1 "$TMP/v1")" \
+  || { cat "$TMP/v1"; log "FAIL verify after restart"; exit 1; }
+$RI test --only disabled > "$TMP/t2" && log "PASS disabled account still refused after restart" || { cat "$TMP/t2"; exit 1; }
 
 log "2. repeatable deployment from empty state (twice)"
 for i in 1 2; do

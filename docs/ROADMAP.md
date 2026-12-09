@@ -45,7 +45,7 @@ Split into three small assignments.
 
 ### RI-1a: Keycloak development deployment, realm as code. **Done (2026-12-09)**
 
-**Result.** `identity/` (runbook in `identity/README.md`): Keycloak 26.8.2 + PostgreSQL 17.12 on `127.0.0.1:8480`, realm `research` as code, synthetic accounts, 17 live acceptance checks and a lifecycle test, all passing; offline checks in `scripts/test.sh`. Additions beyond the plan, for approval: a Keycloak-side per-application gate (D-26, with lockout side effect L-03), the `account_type` attribute (D-27), administrator-only username edits (D-30), access-token audience (D-31). Measured: Keycloak 664 MiB idle, PostgreSQL 54 MiB, 53 MB database, ~32 s to healthy from empty state.
+**Result.** `identity/` (runbook in `identity/README.md`): Keycloak 26.8.2 + PostgreSQL 17.12 on `127.0.0.1:8480`, realm `research` as code, synthetic accounts, 17 live acceptance checks and a lifecycle test, all passing; offline checks in `scripts/test.sh`. Additions beyond the plan, for approval: a Keycloak-side per-application gate (D-26, with lockout side effect L-03; removed in RI-1b, D-34), the `account_type` attribute (D-27), administrator-only username edits (D-30), access-token audience (D-31). Measured: Keycloak 664 MiB idle, PostgreSQL 54 MiB, 53 MB database, ~32 s to healthy from empty state.
 
 | | |
 |---|---|
@@ -57,7 +57,10 @@ Split into three small assignments.
 | Rollback | `docker compose down -v` on the `ri-dev` project; no other effect |
 | Exclusions | Production deployment, TLS hostnames, UNC federation, any application change |
 
-### RI-1b: `research-admin` CLI (next)
+### RI-1b: `research-admin` CLI. **Done (2026-12-09)**
+
+**Result.** `identity/bin/research-admin` (runbook `identity/README.md`): all account types, CSPRNG or supplied `principal_id` with duplicate refusal, rename, temporary/permanent/generated passwords, unlock, disable (sessions ended, refresh rejected) and enable, application `user`/`admin` grants, explicit external links, `adopt`, `audit`, `verify`, JSON output and fixed exit codes. Least-privilege service client `research-admin` (D-35); the RI-1a gate replaced by the relying-party check `clients/oidc_rp.py` (D-34); explicit-only brokering (D-38); audit journal with hash chain and event outbox (D-36, D-40, contract `admin-audit-record`); realm migration `ri-identity configure` (D-37, realm version 2). Evidence: 27/27 live checks on dev and on the disposable acceptance environment, lifecycle test (migrated realm fingerprint = fresh deployment), 89 offline tests. The dev realm was migrated in place and its RI-1a accounts reconciled without changing any id.
+
 
 | | |
 |---|---|
@@ -68,7 +71,9 @@ Split into three small assignments.
 | Rollback | Remove the CLI; Keycloak state is disposable |
 | Exclusions | Importing real Spark Chat or JupyterHub accounts; password hash import |
 
-### RI-1c: Identity backup, restore and upgrade drill
+### RI-1c: Identity backup, restore and upgrade drill (next)
+
+**Additions from RI-1b:** back up and restore the audit journal and outbox together with the database (consistency check: `research-admin verify` after restore); rotate the `research-admin` secret as part of the drill; carry `ri.realm.version` through export and restore; decide journal retention and an off-host copy (L-13, Q-22).
 
 | | |
 |---|---|

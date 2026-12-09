@@ -44,12 +44,16 @@
   "requiredCredentials": [
     "password"
   ],
+  "firstBrokerLoginFlow": "first broker login refuse",
+  "attributes": {
+    "ri.realm.version": "2"
+  },
   "roles": {
     "client": {
       "spark-chat-test": [
         {
           "name": "user",
-          "description": "May use spark-chat-test. Required by the application (contract application-access)."
+          "description": "May use spark-chat-test. Required by the application's relying-party check (contract application-access); Keycloak itself issues tokens to any authenticated user."
         },
         {
           "name": "admin",
@@ -59,7 +63,7 @@
       "jupyterhub-test": [
         {
           "name": "user",
-          "description": "May use jupyterhub-test. Required by the application (contract application-access)."
+          "description": "May use jupyterhub-test. Required by the application's relying-party check (contract application-access); Keycloak itself issues tokens to any authenticated user."
         },
         {
           "name": "admin",
@@ -72,7 +76,7 @@
     {
       "clientId": "spark-chat-test",
       "name": "spark-chat-test (synthetic)",
-      "description": "SYNTHETIC test client standing in for Spark Chat (RI-1a). Not an application integration; nothing listens on its redirect URI.",
+      "description": "SYNTHETIC test client standing in for Spark Chat (RI-1a/RI-1b). Not an application integration; nothing listens on its redirect URI. Authorization is the relying party's role check (clients/oidc_rp.py, decision D-34).",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -100,9 +104,6 @@
         "backchannel.logout.session.required": "true",
         "id.token.signed.response.alg": "RS256",
         "access.token.signed.response.alg": "RS256"
-      },
-      "authenticationFlowBindingOverrides": {
-        "browser": "7a1c3e52-4d0b-4f1e-9c6a-2b5d8e0f1a01"
       },
       "defaultClientScopes": [
         "basic",
@@ -164,7 +165,7 @@
     {
       "clientId": "jupyterhub-test",
       "name": "jupyterhub-test (synthetic)",
-      "description": "SYNTHETIC test client standing in for JupyterHub (RI-1a). Not an application integration; nothing listens on its redirect URI.",
+      "description": "SYNTHETIC test client standing in for JupyterHub (RI-1a/RI-1b). Not an application integration; nothing listens on its redirect URI. Authorization is the relying party's role check (clients/oidc_rp.py, decision D-34).",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -192,9 +193,6 @@
         "backchannel.logout.session.required": "true",
         "id.token.signed.response.alg": "RS256",
         "access.token.signed.response.alg": "RS256"
-      },
-      "authenticationFlowBindingOverrides": {
-        "browser": "7a1c3e52-4d0b-4f1e-9c6a-2b5d8e0f1a02"
       },
       "defaultClientScopes": [
         "basic",
@@ -256,208 +254,20 @@
   ],
   "authenticationFlows": [
     {
-      "id": "7a1c3e52-4d0b-4f1e-9c6a-2b5d8e0f1a01",
-      "alias": "browser spark-chat-test",
+      "alias": "first broker login refuse",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
-      "description": "Browser login for spark-chat-test: authenticate, then deny unless the user holds the spark-chat-test 'user' client role.",
-      "authenticationExecutions": [
-        {
-          "requirement": "REQUIRED",
-          "priority": 10,
-          "userSetupAllowed": false,
-          "authenticatorFlow": true,
-          "flowAlias": "browser spark-chat-test authenticate"
-        },
-        {
-          "requirement": "CONDITIONAL",
-          "priority": 20,
-          "userSetupAllowed": false,
-          "authenticatorFlow": true,
-          "flowAlias": "browser spark-chat-test access"
-        }
-      ]
-    },
-    {
-      "alias": "browser spark-chat-test authenticate",
-      "providerId": "basic-flow",
-      "topLevel": false,
-      "builtIn": false,
-      "description": "Existing SSO session, or username and password.",
-      "authenticationExecutions": [
-        {
-          "requirement": "ALTERNATIVE",
-          "priority": 10,
-          "userSetupAllowed": false,
-          "authenticatorFlow": false,
-          "authenticator": "auth-cookie"
-        },
-        {
-          "requirement": "ALTERNATIVE",
-          "priority": 20,
-          "userSetupAllowed": false,
-          "authenticatorFlow": true,
-          "flowAlias": "browser spark-chat-test forms"
-        }
-      ]
-    },
-    {
-      "alias": "browser spark-chat-test forms",
-      "providerId": "basic-flow",
-      "topLevel": false,
-      "builtIn": false,
-      "description": "Local username and password.",
+      "description": "First login through an external identity provider with no linked principal: always refuse. No automatic account creation, no linking by username or e-mail; an administrator links (issuer, subject) explicitly with research-admin (decision D-38).",
       "authenticationExecutions": [
         {
           "requirement": "REQUIRED",
           "priority": 10,
           "userSetupAllowed": false,
           "authenticatorFlow": false,
-          "authenticator": "auth-username-password-form"
+          "authenticator": "deny-access-authenticator"
         }
       ]
-    },
-    {
-      "alias": "browser spark-chat-test access",
-      "providerId": "basic-flow",
-      "topLevel": false,
-      "builtIn": false,
-      "description": "Runs only when the user lacks spark-chat-test.user: deny.",
-      "authenticationExecutions": [
-        {
-          "requirement": "REQUIRED",
-          "priority": 10,
-          "userSetupAllowed": false,
-          "authenticatorFlow": false,
-          "authenticator": "conditional-user-role",
-          "authenticatorConfig": "spark-chat-test lacks user role"
-        },
-        {
-          "requirement": "REQUIRED",
-          "priority": 20,
-          "userSetupAllowed": false,
-          "authenticatorFlow": false,
-          "authenticator": "deny-access-authenticator",
-          "authenticatorConfig": "spark-chat-test deny"
-        }
-      ]
-    },
-    {
-      "id": "7a1c3e52-4d0b-4f1e-9c6a-2b5d8e0f1a02",
-      "alias": "browser jupyterhub-test",
-      "providerId": "basic-flow",
-      "topLevel": true,
-      "builtIn": false,
-      "description": "Browser login for jupyterhub-test: authenticate, then deny unless the user holds the jupyterhub-test 'user' client role.",
-      "authenticationExecutions": [
-        {
-          "requirement": "REQUIRED",
-          "priority": 10,
-          "userSetupAllowed": false,
-          "authenticatorFlow": true,
-          "flowAlias": "browser jupyterhub-test authenticate"
-        },
-        {
-          "requirement": "CONDITIONAL",
-          "priority": 20,
-          "userSetupAllowed": false,
-          "authenticatorFlow": true,
-          "flowAlias": "browser jupyterhub-test access"
-        }
-      ]
-    },
-    {
-      "alias": "browser jupyterhub-test authenticate",
-      "providerId": "basic-flow",
-      "topLevel": false,
-      "builtIn": false,
-      "description": "Existing SSO session, or username and password.",
-      "authenticationExecutions": [
-        {
-          "requirement": "ALTERNATIVE",
-          "priority": 10,
-          "userSetupAllowed": false,
-          "authenticatorFlow": false,
-          "authenticator": "auth-cookie"
-        },
-        {
-          "requirement": "ALTERNATIVE",
-          "priority": 20,
-          "userSetupAllowed": false,
-          "authenticatorFlow": true,
-          "flowAlias": "browser jupyterhub-test forms"
-        }
-      ]
-    },
-    {
-      "alias": "browser jupyterhub-test forms",
-      "providerId": "basic-flow",
-      "topLevel": false,
-      "builtIn": false,
-      "description": "Local username and password.",
-      "authenticationExecutions": [
-        {
-          "requirement": "REQUIRED",
-          "priority": 10,
-          "userSetupAllowed": false,
-          "authenticatorFlow": false,
-          "authenticator": "auth-username-password-form"
-        }
-      ]
-    },
-    {
-      "alias": "browser jupyterhub-test access",
-      "providerId": "basic-flow",
-      "topLevel": false,
-      "builtIn": false,
-      "description": "Runs only when the user lacks jupyterhub-test.user: deny.",
-      "authenticationExecutions": [
-        {
-          "requirement": "REQUIRED",
-          "priority": 10,
-          "userSetupAllowed": false,
-          "authenticatorFlow": false,
-          "authenticator": "conditional-user-role",
-          "authenticatorConfig": "jupyterhub-test lacks user role"
-        },
-        {
-          "requirement": "REQUIRED",
-          "priority": 20,
-          "userSetupAllowed": false,
-          "authenticatorFlow": false,
-          "authenticator": "deny-access-authenticator",
-          "authenticatorConfig": "jupyterhub-test deny"
-        }
-      ]
-    }
-  ],
-  "authenticatorConfig": [
-    {
-      "alias": "spark-chat-test lacks user role",
-      "config": {
-        "condUserRole": "spark-chat-test.user",
-        "negate": "true"
-      }
-    },
-    {
-      "alias": "spark-chat-test deny",
-      "config": {
-        "denyErrorMessage": "You are not authorized to use this application."
-      }
-    },
-    {
-      "alias": "jupyterhub-test lacks user role",
-      "config": {
-        "condUserRole": "jupyterhub-test.user",
-        "negate": "true"
-      }
-    },
-    {
-      "alias": "jupyterhub-test deny",
-      "config": {
-        "denyErrorMessage": "You are not authorized to use this application."
-      }
     }
   ],
   "components": {

@@ -1,0 +1,37 @@
+{
+  "why": "a result records its outcome; an intent alone means interrupted",
+  "instance": {
+    "seq": 42,
+    "record_id": "ar_44444444444444444444444444444444",
+    "op_id": "op_22222222222222222222222222222222",
+    "phase": "result",
+    "recorded_at": "2026-12-09T12:00:00.412Z",
+    "operation": "principal.disable",
+    "actor": {
+      "kind": "operator",
+      "name": "alice-admin"
+    },
+    "via": {
+      "tool": "research-admin",
+      "client_id": "research-admin",
+      "os_user": "operator",
+      "host": "dgx"
+    },
+    "target": {
+      "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "keycloak_id": "5e96330f-cf8f-4795-84c0-1a1d831577f0",
+      "username": "alice"
+    },
+    "detail": {
+      "reason": "left the lab",
+      "was_enabled": true,
+      "sessions_before": 2,
+      "disabled": true,
+      "sessions_terminated": 2,
+      "events": [
+        "e_55555555555555555555555555555555"
+      ]
+    },
+    "prev_sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+  }
+}

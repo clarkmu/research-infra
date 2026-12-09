@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# research-admin: account administration for the research identity service (RI-1b).
+#
+#   identity/bin/research-admin [--env FILE] [--json] COMMAND ...     (research-admin --help)
+#
+# Selects the environment like ri-identity (--env FILE, $RI_ENV_FILE, then
+# ~/.config/research-infra/dev.env), then runs identity/scripts/research_admin.py with the
+# least-privilege research-admin client. Runbook: identity/README.md "Account administration".
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+envargs=()
+if [[ "${1:-}" == "--env" ]]; then envargs=(--env "$2"); shift 2; fi
+exec "$HERE/ri-identity" "${envargs[@]}" research-admin "$@"

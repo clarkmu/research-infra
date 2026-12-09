@@ -20,6 +20,7 @@ Validate them with `scripts/validate_contracts.py`, which runs offline and needs
 | Local and external authentication identities | `identity-link` | identity | explicit linking only; `(issuer, subject)` with a persistent subject |
 | Application access | `application-access` | identity (client roles) | the `user` role is always present; does not imply storage access |
 | Token claims | `token-claims` | identity | what relying parties may use; extra claims allowed |
+| Administrative audit record | `admin-audit-record` | identity (audit journal) | intent and result per operation; hash-chained; never secrets in `detail` |
 | Research storage space | `space` | storage | personal, project, generated; physical root from immutable ids |
 | Project and membership | `project` | storage | principal-keyed; `grants_version` |
 | Sharing grant | `share-grant` | storage | read-only; file grants are identity-bound; folder grants are path-scoped |

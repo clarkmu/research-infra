@@ -32,7 +32,8 @@ For Claude Code, Codex and human contributors. Read `docs/CURRENT-WORK.md` first
 `scripts/test.sh` runs the isolated suite: contract validation plus unit tests, with an isolation guard that refuses network, Docker and container engines.
 
 Infrastructure tests arrive with their milestones and are invoked explicitly:
-- identity (RI-1a): `identity/bin/ri-identity test` against the running dev service; `identity/bin/ri-identity lifecycle-test --yes` (destroys and recreates the dev identity state).
+- identity (RI-1a, RI-1b): `identity/bin/ri-identity test` against the running dev service (it leaves journaled `t-*` operations; never against operator-created state other than dev); `identity/bin/ri-identity --env ~/.config/research-infra/acc-identity.env lifecycle-test --yes` (destroys and recreates identity state: **only in the disposable acceptance environment**; it refuses realms with non-synthetic accounts).
+- Routine account changes go through `identity/bin/research-admin` (least-privilege client); the bootstrap admin is for `configure`, rotation and recovery only.
 
 ## Workflow
 

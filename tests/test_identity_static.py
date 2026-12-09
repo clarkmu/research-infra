@@ -1,4 +1,4 @@
-"""Offline checks of the RI-1a identity deployment files (no Docker, no network).
+"""Offline checks of the identity deployment files and relying-party check (no Docker, no network).
 
 The live behaviour is tested by identity/scripts/acceptance.py against the running service;
 these tests pin the security-relevant configuration so a careless edit fails scripts/test.sh.
@@ -22,8 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = ROOT / "identity"
 sys.path.insert(0, str(IDENTITY / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "clients"))
 
+import configure  # noqa: E402
 import kc  # noqa: E402
+import oidc_rp  # noqa: E402
 import validate_contracts as vc  # noqa: E402
 
 APPS = ("spark-chat-test", "jupyterhub-test")
@@ -86,6 +89,28 @@ class RealmAsCode(unittest.TestCase):
         cls.profile = user_profile(cls.r)
         cls.common = json.loads((ROOT / "contracts" / "schemas" / "common.schema.json").read_text())["$defs"]
 
+    def test_gate_removed_and_brokering_refuses_unknown_identities(self):
+        flows = {f["alias"]: f for f in self.r["authenticationFlows"]}
+        self.assertEqual(set(flows), {"first broker login refuse"})
+        self.assertNotIn("authenticatorConfig", self.r)
+        refuse = flows["first broker login refuse"]
+        self.assertEqual([(e["authenticator"], e["requirement"]) for e in refuse["authenticationExecutions"]],
+                         [("deny-access-authenticator", "REQUIRED")])
+        self.assertEqual(self.r["firstBrokerLoginFlow"], "first broker login refuse")
+        self.assertNotIn("identityProviders", self.r, "no federation configured (INT-6)")
+        self.assertEqual(self.r["attributes"]["ri.realm.version"], configure.REALM_VERSION)
+        for f in self.r["authenticationFlows"]:
+            self.assertLessEqual(len(f["description"]), 255)
+
+    def test_password_policy_values_q18(self):
+        self.assertEqual(self.r["passwordPolicy"],
+                         "length(12) and maxLength(128) and notUsername(undefined) and notEmail(undefined) "
+                         "and passwordHistory(3)")
+        for k, v in {"failureFactor": 5, "waitIncrementSeconds": 300, "maxFailureWaitSeconds": 900,
+                     "permanentLockout": False, "quickLoginCheckMilliSeconds": 1000,
+                     "minimumQuickLoginWaitSeconds": 60}.items():
+            self.assertEqual(self.r[k], v, k)
+
     def test_no_users_or_secrets(self):
         self.assertNotIn("users", self.r)
         text = json.dumps(self.r)
@@ -119,12 +144,9 @@ class RealmAsCode(unittest.TestCase):
             self.assertTrue(all(u.startswith("http://127.0.0.1:") for u in c["redirectUris"]))
             self.assertNotIn("*", "".join(c["redirectUris"]))
             self.assertIn("SYNTHETIC", c["description"])
-            gate = by_id[c["authenticationFlowBindingOverrides"]["browser"]]
-            self.assertEqual(gate["alias"], f"browser {app}")
-            access = flows[f"browser {app} access"]["authenticationExecutions"]
-            self.assertEqual([e["authenticator"] for e in access], ["conditional-user-role", "deny-access-authenticator"])
-            cfg = {x["alias"]: x["config"] for x in self.r["authenticatorConfig"]}[access[0]["authenticatorConfig"]]
-            self.assertEqual(cfg, {"condUserRole": f"{app}.user", "negate": "true"})
+            self.assertLessEqual(len(c["description"]), 255, "Keycloak column limit")
+            # RI-1b (D-34): no per-application gate flow; the relying party authorizes.
+            self.assertNotIn("authenticationFlowBindingOverrides", c)
             mappers = {m["protocolMapper"]: m["config"] for m in c["protocolMappers"]}
             pid = mappers["oidc-usermodel-attribute-mapper"]
             self.assertEqual((pid["user.attribute"], pid["claim.name"], pid["id.token.claim"]),
@@ -154,6 +176,33 @@ class RealmAsCode(unittest.TestCase):
             self.assertTrue(re.match(self.common["application_id"]["pattern"], app))
 
 
+class AdminClient(unittest.TestCase):
+    """The research-admin client's privileges are exactly the documented least-privilege set."""
+
+    def test_roles_and_scopes(self):
+        self.assertEqual(sorted(configure.ADMIN_ROLES), sorted(["query-users", "view-users", "manage-users",
+                                                                "query-clients", "view-clients", "view-events",
+                                                                "view-identity-providers"]))
+        for forbidden in ("realm-admin", "manage-realm", "manage-clients", "manage-identity-providers",
+                          "manage-authorization", "impersonation", "manage-events", "create-client", "view-realm"):
+            self.assertNotIn(forbidden, configure.ADMIN_ROLES)
+        self.assertEqual(sorted(configure.ADMIN_SCOPES), ["basic", "kc-admin-api", "roles", "service_account"])
+        c = configure.ADMIN_CLIENT
+        self.assertTrue(c["serviceAccountsEnabled"])
+        for flag in ("standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled", "publicClient",
+                     "fullScopeAllowed"):
+            self.assertFalse(c[flag], flag)
+        self.assertEqual(configure.ADMIN_ATTRIBUTES["access.token.lifespan"], "120")
+        self.assertLessEqual(len(c["description"]), 255)
+
+    def test_cli_uses_service_client_only(self):
+        for name in ("research_admin.py", "seed_synthetic.py", "journal.py"):
+            text = (IDENTITY / "scripts" / name).read_text()
+            for needle in ("Admin.bootstrap", "Admin()", "keycloak.env", "KC_BOOTSTRAP"):
+                self.assertNotIn(needle, text, f"{name} must not use maintenance credentials ({needle})")
+        self.assertIn("kc.Admin.service()", (IDENTITY / "scripts" / "research_admin.py").read_text())
+
+
 class OperatorScript(unittest.TestCase):
     """ri-identity must refuse bad env files before touching Docker."""
 
@@ -181,6 +230,18 @@ class OperatorScript(unittest.TestCase):
             res = self.run_with("".join(f"{k}={v}\n" for k, v in env.items()))
             self.assertNotEqual(res.returncode, 0, label)
             self.assertIn("ri-identity:", res.stderr, label)
+
+    def test_research_admin_wrapper_refuses_bad_env(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
+            f.write("RI_ENVIRONMENT=production\nRI_STATE_ROOT=/tmp/x\nRI_IDENTITY_PROJECT=ri-dev-identity\n"
+                    "RI_IDENTITY_HTTP_PORT=8480\n")
+        try:
+            res = subprocess.run([str(IDENTITY / "bin" / "research-admin"), "--env", f.name, "list"],
+                                 capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+        finally:
+            os.unlink(f.name)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("production is not supported", res.stderr)
 
 
 def _probable_prime(bits, rng):
@@ -229,7 +290,7 @@ class JwtVerifier(unittest.TestCase):
         p = kc.b64url(json.dumps(payload).encode())
         k = (self.n.bit_length() + 7) // 8
         digest = hashlib.sha256(f"{h}.{p}".encode()).digest()
-        em = b"\x00\x01" + b"\xff" * (k - 3 - 19 - 32) + b"\x00" + kc._SHA256_PREFIX + digest
+        em = b"\x00\x01" + b"\xff" * (k - 3 - 19 - 32) + b"\x00" + oidc_rp._SHA256_PREFIX + digest
         sig = pow(int.from_bytes(em, "big"), self.d, self.n).to_bytes(k, "big")
         return f"{h}.{p}.{kc.b64url(sig)}"
 
@@ -276,3 +337,70 @@ class JwtVerifier(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RelyingPartyDecisions(JwtVerifier):
+    """clients/oidc_rp.py: authentication succeeds, then the application's own role decides."""
+    ISS = "http://127.0.0.1:8480/realms/research"
+
+    def rp(self):
+        return oidc_rp.RelyingParty(issuer=self.ISS, client_id="spark-chat-test")
+
+    def id_token(self, **kw):
+        return self.sign(self.claims(typ="ID", **kw))
+
+    def access_token(self, **kw):
+        c = self.claims(typ="Bearer", **kw)
+        c.pop("nonce")
+        return self.sign(c)
+
+    def login(self, idt, **kw):
+        args = dict(nonce="n1", keys=self.keys, now=1_000_100)
+        args.update(kw)
+        return self.rp().authorize_login(idt, **args)
+
+    def test_authorized(self):
+        g = self.login(self.id_token(), access_token=self.access_token())
+        self.assertEqual((g.application, g.principal_id, g.roles, g.is_admin), ("spark-chat-test", "a" * 32, ("user",), False))
+
+    def test_authenticated_but_not_authorized(self):
+        for ra_ in ({}, {"jupyterhub-test": {"roles": ["user"]}}, {"spark-chat-test": {"roles": ["admin"]}},
+                    {"spark-chat-test": {"roles": []}}, {"spark-chat-test": {"roles": "user"}}):
+            with self.assertRaises(oidc_rp.AccessDenied, msg=ra_) as cm:
+                self.login(self.id_token(resource_access=ra_))
+            self.assertEqual(cm.exception.principal_id, "a" * 32)
+
+    def test_admin_is_separate(self):
+        with self.assertRaises(oidc_rp.AccessDenied):
+            self.login(self.id_token(), require_admin=True)
+        g = self.login(self.id_token(resource_access={"spark-chat-test": {"roles": ["user", "admin"]}}),
+                       require_admin=True)
+        self.assertTrue(g.is_admin)
+        self.assertFalse(oidc_rp.app_admin({"resource_access": {"spark-chat-test": {"roles": ["admin"]}}},
+                                           "spark-chat-test"))
+
+    def test_token_rejections(self):
+        cases = {
+            "access token used as ID token": (self.access_token(), {}),
+            "no nonce": (self.id_token(), {"nonce": ""}),
+            "other client's token": (self.id_token(aud="jupyterhub-test", azp="jupyterhub-test"), {}),
+            "azp of another client": (self.id_token(azp="jupyterhub-test"), {}),
+            "missing principal_id": (self.id_token(principal_id=None), {}),
+            "malformed principal_id": (self.id_token(principal_id="alice"), {}),
+            "missing username": (self.id_token(preferred_username=None), {}),
+            "not yet valid": (self.id_token(nbf=1_000_200), {}),
+            "expired": (self.id_token(), {"now": 1_000_400}),
+            "access token of another principal": (self.id_token(), {"access_token": self.access_token(sub="other")}),
+            "ID token as access token": (self.id_token(), {"access_token": self.id_token()}),
+        }
+        for label, (tok, kw) in cases.items():
+            with self.assertRaises(oidc_rp.TokenInvalid, msg=label):
+                self.login(tok, **kw)
+
+    def test_bearer(self):
+        g = self.rp().authorize_bearer(self.access_token(), keys=self.keys, now=1_000_100)
+        self.assertEqual(g.principal_id, "a" * 32)
+        with self.assertRaises(oidc_rp.AccessDenied):
+            self.rp().authorize_bearer(self.access_token(resource_access={}), keys=self.keys, now=1_000_100)
+        with self.assertRaises(oidc_rp.TokenInvalid):
+            self.rp().authorize_bearer(self.id_token(), keys=self.keys, now=1_000_100)

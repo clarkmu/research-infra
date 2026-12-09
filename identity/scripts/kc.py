@@ -1,13 +1,15 @@
-"""Minimal Keycloak helpers for the RI-1a development deployment (standard library only).
+"""Minimal Keycloak helpers for the identity service (standard library only).
 
-* ``Admin``: admin REST client authenticated as the bootstrap service client of the master
-  realm (client-credentials grant; no password grant anywhere).
+* ``Admin``: admin REST client, client-credentials grant only (no password grant anywhere):
+  - ``Admin.service()``: the least-privilege ``research-admin`` client of realm ``research``
+    (RI-1b; every routine operation, the research-admin CLI and the seed);
+  - ``Admin.bootstrap()``: the master realm's bootstrap service client, for maintenance only
+    (realm configuration and migration, secret provisioning and rotation, test fixtures).
 * ``Browser``: a scripted browser (cookie jar + HTML form parsing) that performs the real
   OIDC authorization-code flow with PKCE against the login pages, exactly as a user agent
   would. It never follows the final redirect to the (synthetic) client's redirect URI.
-* ``verify_jwt``: an independent RS256 verifier (signature against the realm JWKS, issuer,
-  audience, expiry, issued-at, nonce, authorized party), so token validation does not trust
-  Keycloak's own introspection.
+* ``verify_jwt`` / ``app_authorized``: re-exported from ``clients/oidc_rp.py``, the reusable
+  relying-party check (independent RS256 verification and the application role rule).
 
 Configuration comes from the environment set by identity/bin/ri-identity:
 RI_IDENTITY_URL and RI_IDENTITY_STATE.
@@ -21,6 +23,8 @@ import http.cookiejar
 import json
 import os
 import secrets
+import stat
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -28,8 +32,14 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "clients"))
+import oidc_rp  # noqa: E402
+from oidc_rp import TokenInvalid, app_admin, app_authorized, verify_jwt, _SHA256_PREFIX  # noqa: E402,F401
+
 REALM = "research"
-APPS = ("spark-chat-test", "jupyterhub-test")
+APPS = ("spark-chat-test", "jupyterhub-test")  # the synthetic clients of the dev realm (tests only)
+ADMIN_CLIENT_ID = "research-admin"
+ADMIN_SECRET_FILE = "research-admin.env"
 REDIRECTS = {
     "spark-chat-test": "http://127.0.0.1:18101/callback",
     "jupyterhub-test": "http://127.0.0.1:18102/hub/oauth_callback",
@@ -95,29 +105,61 @@ def request(method, url, *, data=None, json_body=None, headers=None, opener=None
 
 # --------------------------------------------------------------------------- admin API
 
-class Admin:
-    """Admin REST client using the bootstrap service client (client_credentials)."""
+class ConfigError(Exception):
+    """Missing or unsafe local configuration (credentials file, environment)."""
 
-    def __init__(self):
+
+def read_secret_env(path: Path) -> dict[str, str]:
+    """Read a 0600 KEY=VALUE secrets file owned by the current user; refuse anything looser."""
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        raise ConfigError(f"credentials file not found: {path}") from None
+    if st.st_uid != os.getuid():
+        raise ConfigError(f"{path} is not owned by the current user")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        raise ConfigError(f"{path} must be mode 0600 (is {stat.S_IMODE(st.st_mode):04o})")
+    return read_env(path)
+
+
+class Admin:
+    """Admin REST client (client_credentials). Use Admin.service() or Admin.bootstrap()."""
+
+    def __init__(self, *, token_realm, client_id, client_secret, kind):
         self.base = base_url()
-        env = read_env(state_dir() / "secrets" / "keycloak.env")
-        self.client_id = env["KC_BOOTSTRAP_ADMIN_CLIENT_ID"]
-        self.client_secret = env["KC_BOOTSTRAP_ADMIN_CLIENT_SECRET"]
+        self.token_realm, self.client_id, self.client_secret, self.kind = token_realm, client_id, client_secret, kind
         self._token, self._expires = None, 0.0
+
+    @classmethod
+    def service(cls):
+        """The least-privilege research-admin client (realm research). Routine operations."""
+        env = read_secret_env(state_dir() / "secrets" / ADMIN_SECRET_FILE)
+        try:
+            return cls(token_realm=REALM, client_id=env["RI_ADMIN_CLIENT_ID"],
+                       client_secret=env["RI_ADMIN_CLIENT_SECRET"], kind="service")
+        except KeyError as exc:
+            raise ConfigError(f"{ADMIN_SECRET_FILE} lacks {exc}; run: identity/bin/ri-identity configure") from None
+
+    @classmethod
+    def bootstrap(cls):
+        """The master realm's bootstrap service client. Maintenance and recovery only."""
+        env = read_secret_env(state_dir() / "secrets" / "keycloak.env")
+        return cls(token_realm="master", client_id=env["KC_BOOTSTRAP_ADMIN_CLIENT_ID"],
+                   client_secret=env["KC_BOOTSTRAP_ADMIN_CLIENT_SECRET"], kind="bootstrap")
 
     def token(self) -> str:
         if not self._token or time.time() > self._expires - 20:
-            status, _, body = request("POST", f"{self.base}/realms/master/protocol/openid-connect/token",
+            status, _, body = request("POST", f"{self.base}/realms/{self.token_realm}/protocol/openid-connect/token",
                                       data={"grant_type": "client_credentials", "client_id": self.client_id,
                                             "client_secret": self.client_secret})
             if status != 200:
-                raise HTTPError(status, body, "admin token")
+                raise HTTPError(status, body, f"{self.kind} admin token")
             tok = json.loads(body)
             self._token, self._expires = tok["access_token"], time.time() + tok["expires_in"]
         return self._token
 
     def call(self, method, path, json_body=None, expect=(200, 201, 204)):
-        url = f"{self.base}/admin/realms/{path.lstrip('/')}"
+        url = f"{self.base}/admin/realms/{path.lstrip('/')}" if path else f"{self.base}/admin/realms"
         status, headers, body = request(method, url, json_body=json_body,
                                         headers={"Authorization": f"Bearer {self.token()}"})
         if expect and status not in expect:
@@ -327,14 +369,7 @@ def exchange_code(client_id, client_secret, code, verifier, *, include_verifier=
     return status, json.loads(body)
 
 
-# --------------------------------------------------------------------------- JWT (RS256)
-
-_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
-
-
-class TokenInvalid(Exception):
-    pass
-
+# --------------------------------------------------------------------------- JWT
 
 def jwks():
     status, _, body = request("GET", f"{base_url()}/realms/{REALM}/protocol/openid-connect/certs")
@@ -343,53 +378,3 @@ def jwks():
     return json.loads(body)["keys"]
 
 
-def _rsa_verify(n: int, e: int, message: bytes, signature: bytes) -> bool:
-    k = (n.bit_length() + 7) // 8
-    if len(signature) != k:
-        return False
-    em = pow(int.from_bytes(signature, "big"), e, n).to_bytes(k, "big")
-    digest = hashlib.sha256(message).digest()
-    expected = b"\x00\x01" + b"\xff" * (k - 3 - len(_SHA256_PREFIX) - len(digest)) + b"\x00" + _SHA256_PREFIX + digest
-    return secrets.compare_digest(em, expected)
-
-
-def verify_jwt(token: str, *, keys, issuer: str, audience: str, nonce: str | None = None,
-               now: float | None = None, leeway: int = 30) -> dict:
-    """Validate like a relying party must. Raises TokenInvalid with the reason."""
-    try:
-        h64, p64, s64 = token.split(".")
-        header, payload = json.loads(b64url_decode(h64)), json.loads(b64url_decode(p64))
-        signature = b64url_decode(s64)
-    except Exception as exc:  # noqa: BLE001
-        raise TokenInvalid(f"malformed: {exc}") from None
-    if header.get("alg") != "RS256":
-        raise TokenInvalid(f"unexpected alg {header.get('alg')!r}")
-    key = next((k for k in keys if k.get("kid") == header.get("kid") and k.get("kty") == "RSA"
-                and k.get("use", "sig") == "sig"), None)
-    if key is None:
-        raise TokenInvalid("unknown kid")
-    n = int.from_bytes(b64url_decode(key["n"]), "big")
-    e = int.from_bytes(b64url_decode(key["e"]), "big")
-    if not _rsa_verify(n, e, f"{h64}.{p64}".encode(), signature):
-        raise TokenInvalid("bad signature")
-    now = time.time() if now is None else now
-    if payload.get("iss") != issuer:
-        raise TokenInvalid(f"issuer {payload.get('iss')!r} != {issuer!r}")
-    aud = payload.get("aud")
-    auds = aud if isinstance(aud, list) else [aud]
-    if audience not in auds:
-        raise TokenInvalid(f"audience {aud!r} does not include {audience!r}")
-    if isinstance(aud, list) and len(aud) > 1 and payload.get("azp") != audience:
-        raise TokenInvalid("multiple audiences and azp is not this client")
-    if not isinstance(payload.get("exp"), int) or now > payload["exp"] + leeway:
-        raise TokenInvalid("expired")
-    if not isinstance(payload.get("iat"), int) or payload["iat"] > now + leeway:
-        raise TokenInvalid("issued in the future")
-    if nonce is not None and payload.get("nonce") != nonce:
-        raise TokenInvalid("nonce mismatch")
-    return payload
-
-
-def app_authorized(claims: dict, application: str) -> bool:
-    """Relying-party authorization rule (contract application-access): require '<app>' role 'user'."""
-    return "user" in claims.get("resource_access", {}).get(application, {}).get("roles", [])
