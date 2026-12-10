@@ -32,6 +32,7 @@ Validate them with `scripts/validate_contracts.py`, which runs offline and needs
 | Mount reconciliation | `mount-reconciliation` | **derived** observation (audit log) | outcomes include `revocation_pending` |
 | Events | `event` | outbox (notification only) | at-least-once; consumers re-read authority |
 | Health | `health` | observational | `ok`, `degraded` or `unavailable` |
+| Storage root marker | `storage-root-marker` | the persistent root itself | `.research-storage-root.json`: format, `storage_id`, layout version, optional root handle (RI-3a, D-56); Spark Chat's marker is invalid here |
 
 ## Conventions
 
@@ -47,7 +48,7 @@ Validate them with `scripts/validate_contracts.py`, which runs offline and needs
   - `text` holds the UTF-8 form, present only if the bytes decode.
 
   This is how non-UTF-8 names survive JSON (spike S8). Unicode normalization is not applied: the bytes are the name.
-- **Errors** use `{"error": {"code", "message", "retryable?"}}`. Resources the acting principal may not see are always `404 not_found`.
+- **Errors** use `{"error": {"code", "message", "retryable?", "category?"}}`. `category` is one of the nine RI-3a classes (`docs/ARCHITECTURE.md` §10). Resources the acting principal may not see are always `404 not_found` ("File not available. Access may have been revoked.").
 - **`additionalProperties: false`** applies to every platform record. Token claims are the exception, because they are open by nature.
 - **Versioning.** Routes are under `/v1/`. While the contracts are a draft (`0.x`), breaking changes are allowed and must be recorded in `docs/DECISIONS.md`. From `1.0`, a breaking change needs a new major version and a migration note.
 - **Cross-field rules** that JSON Schema cannot express are listed here and enforced by the services (tests arrive with their milestones):

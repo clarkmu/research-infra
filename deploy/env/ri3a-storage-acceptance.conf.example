@@ -1,0 +1,15 @@
+# RI-3a storage acceptance harness (storage/scripts/acceptance.py). EXAMPLE.
+# Site values live only here and in the operator's copy
+# (~/.config/research-infra/ri3a-storage-acceptance.conf). The harness creates only
+#   <RI3A_LOCAL_BASE>/<run-id>/            disposable local roots
+#   <RI3A_NAS_MOUNT>/ri-acc-ri3a/<run-id>/ disposable NAS root (a few hundred MB, removed afterwards)
+# and labelled ri-acc-ri3a-* containers (read-only filesystem test). It never unmounts anything.
+RI3A_NAS_MOUNT=/mnt/nas/research
+RI3A_NAS_FSTYPE=nfs
+RI3A_NAS_SOURCE=10.10.50.2:/volume1/research
+RI3A_LOCAL_BASE=/var/tmp/ri-acc-ri3a
+# Existing local image, used unmodified (never pulled or built)
+RI3A_IMAGE=python:3.12-slim
+# Large-file sizes (MiB) for the throughput and memory measurements
+RI3A_LARGE_LOCAL_MIB=1024
+RI3A_LARGE_NAS_MIB=512

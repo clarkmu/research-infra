@@ -1,6 +1,7 @@
 # Agent reports (kept out of history)
 claude-response.md
 codex-response.md
+/agent-response.md
 # Real configuration and secrets
 *.env
 !*.env.example

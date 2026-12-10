@@ -67,3 +67,16 @@ Runs `ri2-20261210T010219Z-9e437f` (run 1: 25 PASS, 4 FAIL, 2 ERROR, 4 INFO) and
 - **Docker refuses `rslave` on a private source** (run 2 PROP-1: "not a shared or slave mount"). The view must be shared or slave, which is the D-48 layout.
 
 **Harness defects (not architectural):** run 1: `uname` call, no `EBUSY` retry, a service-held view fd in LIFE-3, the holder classifier counting kernel-internal mounts, the NFS check using mountinfo `root`, root bytecode. Run 2: REVOKE-1 read the compute status twice within its 0.2 s refresh interval and saw the same snapshot (`n` 5 496 both times). Every semantic check of REVOKE-1 passed (withdrawal synchronous, `ENOENT`, other mounts and access intact), and the loop kept running: its counter went 3 443 → 4 816 during SHARE-2 just before and reached 228 912 by REVOKE-2, with 0 file errors and a run-wide maximum gap of 47 ms. Fixed in the harness (waits for a fresh status); no further privileged run needed.
+
+## RI-3a: implementation results (2026-12-10)
+
+Regressions on the real engine, offline (`tests/test_storage_engine.py`) and live on a local ext4 root and a disposable NAS (NFSv3) directory (`storage/scripts/acceptance.py`; evidence `~/code/agent-reports/research-infra/RI-3a-evidence/`).
+
+| ID | RI-3a result | New status |
+|---|---|---|
+| SF-07 | C1: the NAS refuses `RENAME_NOREPLACE` (`EINVAL`); the engine falls back to `link` + verified `unlink` (files) and reserve-then-replace (directories, D-55; replaces the proposed lock-file protocol). C2: six concurrent creators and six concurrent directory movers to one name, on both filesystems and with the fallback forced: exactly one wins, the rest get `already_exists`, nothing is overwritten. C4: a source changed during a streamed read or a copy gives `concurrent_change`, and a failed copy leaves nothing. C10 (HDF5 and SQLite locking) not re-run: no locking code changed | **implemented** (C10 carried to RI-8) |
+| SF-08 | Names are bytes end to end; a non-UTF-8 name is created, listed (`fs_path` raw only), read and renamed on both filesystems | **implemented** (the API side follows in RI-3b) |
+| SF-09 | S4: listings report every entry with `supported` and a reason (`symlink`, `special_file`, `multiply_linked`, `reserved_name`, `unreadable`). S5: a 000-mode entry is listed; only its own contents are refused. S6: a directory copy skips unsupported and unreadable entries whole, reports them, and builds the copy in staging, so a failure leaves no `.sparkchat-copy-*` style residue. S7: hard-linked files are listed as unsupported (Q-09 open). S9: not applicable (no Jupyter yet) | **implemented** (Q-09 open) |
+| SF-03 (service side) | Absolute and relative symlink escapes, intermediate symlinks, links to another principal's file and a 5 s race replacing a directory by a symlink to outside (44 546 swaps local, 4 814 NAS in the final run): every read returned the inside bytes or a refusal, never outside data. Container-side `nosymfollow` remains RI-5 | service side **implemented** |
+
+Not covered by RI-3a: SF-05 and SF-06 (stable identity, RI-3c), SF-11 (trash, RI-3d), SF-10 (RI-6), and the mount-related rows (RI-5).

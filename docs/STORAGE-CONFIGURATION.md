@@ -1,6 +1,6 @@
 # Storage configuration
 
-**Status:** contract and reference parser exist (RI-0). Nothing is provisioned or deployed.
+**Status:** implemented in RI-3a (`storage/research_storage/`, runbook `storage/README.md`). The dev deployment has an initialized local root; nothing production is provisioned.
 
 ## Principles
 
@@ -80,7 +80,11 @@ research-infra preserves and extends Spark Chat V2's configurable storage-root d
 - Unknown `RI_*` variables are refused, to catch typos.
 - Identity, MongoDB, port and image variables use the reserved prefixes `RI_IDENTITY_`, `RI_MONGODB_`, `RI_PORT_`, `RI_COMPOSE_`, `RI_TOKEN_FILE_` and `RI_IMAGE_`. They are defined in their milestones.
 
-The reference parser is `scripts/storage_config.py <env file>`. It parses and checks, and never touches the filesystem.
+The parser is `storage/research_storage/config.py` (`scripts/storage_config.py <env file>` and `storage/bin/ri-storage config` wrap it). It parses and checks, and never touches the filesystem. RI-3a added two cross-field rules:
+- the persistent root must lie strictly beneath `RI_STORAGE_REQUIRED_MOUNT`, never be the mountpoint itself (the marker would otherwise sit in the mountpoint, where an unmounted NAS exposes the local directory);
+- scratch, state and views must not lie beneath the persistent required mount (databases and runtime state never on the NAS).
+
+`RI_MONGODB_PROJECT`, `RI_MONGODB_MEM_LIMIT`, `RI_MONGODB_CPUS` and `RI_MONGODB_CACHE_GB` are defined by RI-3a (`storage/README.md`); `RI_MONGODB_UID/GID` are set by the CLI, not the env file.
 
 **Change from Spark Chat.** Spark Chat treats an unset required mount as "local, no mount check". research-infra makes local storage an explicit `RI_STORAGE_MODE=local`, so a deployment can never become local by omission.
 
@@ -92,7 +96,30 @@ The reference parser is `scripts/storage_config.py <env file>`. It parses and ch
 | `deploy/env/workstation-local.env.example` | Standalone workstation | `local` | Optional pin to a dedicated local disk |
 | `deploy/env/dev-isolated.env.example` | Development and testing | `local`, disposable `/srv/ri-dev/*` roots | Synthetic data only; `ri-dev` prefix and labels |
 
-Acceptance on this DGX will use a copy of the NAS example with a disposable acceptance root (for example `/mnt/nas/research/research-infra-acceptance`), created only when that milestone is approved.
+RI-3a acceptance used a disposable run directory `<NAS mount>/ri-acc-ri3a/<run>/` (removed afterwards) and `deploy/env/ri3a-storage-acceptance.conf.example`. A long-lived acceptance root on the NAS still needs approval (D-21, RI-8).
+
+## Physical validation (RI-3a)
+
+`rootcheck.validate_persistent_root`, in this order, so an absent NAS is reported as *unavailable* and never as a wrong or missing root:
+
+| Step | Refusal reasons | Class |
+|---|---|---|
+| Process identity: euid = `RI_DATA_UID`, not 0; `storage_id` not the example placeholder | `process_identity`, `storage_id_placeholder` | configuration |
+| Required mount (external; optional in local): mountpoint opened `O_NOFOLLOW` per component; the topmost mount stacked at the path must exist, not be `autofs`, have the configured fstype and source; the mountpoint **descriptor's** `mnt_id` must be that mount | `required_mount_absent`, `required_mount_not_mounted`, `required_mount_changed` | unavailable |
+| | `required_mount_wrong_fstype`, `required_mount_wrong_source`, `required_mount_path_symlink` | configuration |
+| Root path opened `O_NOFOLLOW` per component; root descriptor on the same mount (`mnt_id`, `st_dev`, statfs fsid); mountinfo `root` field never used (RI-2 H-4) | `root_missing`, `root_path_symlink`, `root_path_not_directory`, `root_not_on_required_mount` | configuration |
+| Owner = data UID/GID, mode 0700 | `root_owner`, `root_mode` | configuration |
+| Marker `.research-storage-root.json`: regular, single link, data UID, 0400, ≤ 4 KiB, schema `storage-root-marker`, same `storage_id` | `marker_missing`, `marker_not_regular`, `marker_link_count`, `marker_owner`, `marker_mode`, `marker_schema`, `storage_id_mismatch` | configuration |
+| Root directory kernel handle = the marker's `root_handle` | `root_identity_mismatch` | configuration |
+| Transient I/O (`EIO`, `ESTALE`, `ETIMEDOUT`, `ENOTCONN`, …) at any step | `storage_io` | unavailable |
+
+- **configuration** failures need an operator: retrying does not help (`invalid_configuration`, not retryable, 500).
+- **unavailable** failures are expected to clear (NAS down, mount not yet present): `storage_unavailable`, retryable, 503. The running service re-probes and recovers by itself.
+- Scratch, state and views roots (`validate_aux_root`): absolute, no symlink component, directory, owner root or the data UID, not group- or other-writable, on the pinned mount when one is set. The views root may be absent before RI-5.
+- `validate_deployment` returns a `health` contract document and a per-root report, never raises, contains no host path, and refuses two roots that are the same directory under different names.
+- Latency (RI-3a measurement, 50 runs): local median 0.28 ms; NAS median 1.5–4.0 ms across runs, p95 ≤ 5.2 ms.
+
+**No silent fallback, demonstrated.** In acceptance, external mode was pointed at an ordinary local directory that even held a valid, initialized root with the right marker: validation, initialization and every operation refused with `required_mount_absent` / `storage_unavailable`, and the directory's tree listing was unchanged. With a missing required mount, `init-root` created zero files.
 
 ## Scratch capacity plan (RI-5, RI-9)
 

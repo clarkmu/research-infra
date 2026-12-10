@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/storage-root-marker.schema.json",
+  "title": "Persistent storage root marker",
+  "description": "Content of .research-storage-root.json at the top of the persistent research root (RI-3a). Written once, create-only, by the explicit initialization (storage/bin/ri-storage init-root): regular file, singly linked, owned by the data UID, mode 0400. Every validation requires storage_id to equal the configured RI_STORAGE_ID, so an empty mountpoint, a wrong directory or a fresh disk fails closed. root_handle is the root directory's kernel file handle (name_to_handle_at) at initialization: a copy of the root, or a replacement directory carrying a copied marker, has another handle and is refused until an operator rebinds it explicitly (ri-storage rebind-root). It is absent only on filesystems that provide no handles. Spark Chat's marker (.spark-chat-storage-root.json: format, storage_id, created_at) is a different file; layout_version and root_handle are research-infra additions.",
+  "type": "object",
+  "required": ["format", "storage_id", "created_at", "layout_version"],
+  "properties": {
+    "format": {"const": 1},
+    "storage_id": {"description": "Canonical version-4 UUID; equals storage-config persistent.storage_id.", "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+    "created_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "layout_version": {"description": "Version of the canonical layout (docs/ARCHITECTURE.md section 5). 1 = users/, projects/, generated/, staging/.", "const": 1},
+    "root_handle": {
+      "type": "object",
+      "required": ["type", "handle"],
+      "properties": {
+        "type": {"type": "integer", "minimum": 0},
+        "handle": {"$ref": "common.schema.json#/$defs/base64url", "minLength": 1}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

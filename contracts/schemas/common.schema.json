@@ -223,6 +223,20 @@
             },
             "retryable": {
               "type": "boolean"
+            },
+            "category": {
+              "description": "RI-3a error class that applications handle (storage/research_storage/errors.py; docs/ARCHITECTURE.md section 10). file_unavailable: show 'File not available. Access may have been revoked.' and refresh the listing; storage_unavailable is the only retryable class (bounded backoff); invalid_configuration needs an administrator. Messages never contain host paths, credentials or other principals' metadata.",
+              "enum": [
+                "file_unavailable",
+                "access_denied",
+                "read_only",
+                "storage_unavailable",
+                "invalid_configuration",
+                "identity_mismatch",
+                "conflict",
+                "invalid_path",
+                "operation_failed"
+              ]
             }
           },
           "additionalProperties": false

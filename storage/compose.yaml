@@ -1,0 +1,80 @@
+# research-infra storage metadata database: dedicated MongoDB (RI-3a, D-17, D-54).
+#
+# Development and acceptance only. Do not run this file directly: use storage/bin/ri-storage db ...,
+# which validates the env file, prepares the state directories and secrets, and refuses
+# production. Every value comes from the env file (RI_*) or the generated secret files under
+# $RI_STATE_ROOT/storage/secrets/; nothing site-specific or secret is committed.
+#
+# Never the shared host mongod on 127.0.0.1:27017. No published port: the database is reachable
+# only on the internal network below (RI-3b's storage service will join it). Authentication is on
+# (the image enables --auth when a root user is configured).
+#
+# Image pinned by multi-arch index digest (linux/arm64 verified on the DGX Spark); see
+# storage/README.md "Versions" before changing it.
+
+name: ${RI_MONGODB_PROJECT:?RI_MONGODB_PROJECT is required}
+
+x-labels: &labels
+  org.research-infra.env: ${RI_ENVIRONMENT:?RI_ENVIRONMENT is required}
+  org.research-infra.component: storage-db
+
+services:
+  mongodb:
+    # MongoDB 8.0.38 (MONGO_VERSION in the image), index digest of 2026-12-02.
+    image: docker.io/library/mongo:8.0.38@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4
+    container_name: ${RI_MONGODB_PROJECT}-mongodb
+    labels: *labels
+    # Runs as the owner of the state directory, so the data stays removable without sudo (D-29).
+    user: "${RI_MONGODB_UID:?set by ri-storage}:${RI_MONGODB_GID:?set by ri-storage}"
+    command:
+      - mongod
+      - --bind_ip_all
+      - --wiredTigerCacheSizeGB
+      - "${RI_MONGODB_CACHE_GB:-0.25}"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ri_root
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongodb-root.password
+      HOME: /tmp
+    secrets:
+      - mongodb-root.password
+      - mongodb-storage.password
+    volumes:
+      # Both image VOLUMEs are bound explicitly, so Docker creates no anonymous volumes.
+      - ${RI_STATE_ROOT:?RI_STATE_ROOT is required}/storage/mongodb/db:/data/db
+      - ${RI_STATE_ROOT}/storage/mongodb/configdb:/data/configdb
+      - ./mongodb:/opt/ri-storage:ro
+    networks: [db]
+    healthcheck:
+      # ping needs no authentication and reveals nothing.
+      test: ["CMD", "mongosh", "--quiet", "--norc", "--eval", "quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${RI_MONGODB_MEM_LIMIT:-1g}
+    cpus: ${RI_MONGODB_CPUS:-1.0}
+    pids_limit: 512
+    ulimits:
+      nofile: {soft: 64000, hard: 64000}
+    stop_grace_period: 60s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+secrets:
+  mongodb-root.password:
+    file: ${RI_STATE_ROOT}/storage/secrets/mongodb-root.password
+  mongodb-storage.password:
+    file: ${RI_STATE_ROOT}/storage/secrets/mongodb-storage.password
+
+networks:
+  # Internal: no route outside Docker, no host port. RI-3b's service container joins it.
+  db:
+    name: ${RI_MONGODB_PROJECT}-db
+    internal: true
+    labels: *labels

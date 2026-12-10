@@ -94,7 +94,8 @@ class StorageConfig(unittest.TestCase):
         """Site-specific storage values may appear only in env examples and documentation."""
         site = ("10.10.50.2", "/volume1/research", "/mnt/nas")
         for path in list(ROOT.glob("scripts/*.py")) + list(ROOT.glob("contracts/schemas/*.json")) + \
-                list(ROOT.glob("contracts/openapi/*.yaml")):
+                list(ROOT.glob("contracts/openapi/*.yaml")) + list(ROOT.glob("storage/**/*.py")) + \
+                list(ROOT.glob("storage/**/*.js")) + list(ROOT.glob("storage/*.yaml")) + [ROOT / "storage/bin/ri-storage"]:
             text = path.read_text()
             for value in site:
                 self.assertNotIn(value, text, f"{path.relative_to(ROOT)} contains {value}")

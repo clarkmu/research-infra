@@ -32,6 +32,7 @@ For Claude Code, Codex and human contributors. Read `docs/CURRENT-WORK.md` first
 `scripts/test.sh` runs the isolated suite: contract validation plus unit tests, with an isolation guard that refuses network, Docker and container engines.
 
 Infrastructure tests arrive with their milestones and are invoked explicitly:
+- storage (RI-3a): `python3 -I storage/scripts/acceptance.py --conf ~/.config/research-infra/ri3a-storage-acceptance.conf --out <evidence dir>` (disposable local root and disposable `<NAS mount>/ri-acc-ri3a/<run>/`; never unmounts anything); `python3 -I storage/scripts/db_test.py --env <acceptance env> --out <dir> --destroy` (acceptance environments only).
 - identity (RI-1a, RI-1b): `identity/bin/ri-identity test` against the running dev service (it leaves journaled `t-*` operations; never against operator-created state other than dev); `identity/bin/ri-identity --env ~/.config/research-infra/acc-identity.env lifecycle-test --yes` (destroys and recreates identity state: **only in the disposable acceptance environment**; it refuses realms with non-synthetic accounts).
 - Routine account changes go through `identity/bin/research-admin` (least-privilege client); the bootstrap admin is for `configure`, rotation and recovery only.
 
@@ -39,3 +40,11 @@ Infrastructure tests arrive with their milestones and are invoked explicitly:
 
 - Commit on `main` locally. There is no remote.
 - Never commit env files, secrets or agent response files.
+
+## Reporting
+
+- Write the complete response to each assignment in `~/code/research-infra/agent-response.md`. Every agent (Claude Code, Codex or other) uses this one name. It is ignored by Git (`/agent-response.md` in `.gitignore`) and is never committed.
+- State the implementing agent and model at the top of the report.
+- **Before replacing an existing report, archive it** to `~/code/agent-reports/research-infra/<milestone>-agent-response.md` (milestone of the report being archived) and verify the copy (`cmp`). Never delete or overwrite an archived report: historical reports are kept.
+- Sanitized evidence goes to `~/code/agent-reports/research-infra/<milestone>-evidence/`: no secrets, tokens or passwords.
+- The older names `claude-response.md` and `codex-response.md` are legacy. They stay ignored, and their contents are archived as `RI-1c-claude-response.md` and `RI-2-agent-response.md`.

@@ -1,8 +1,26 @@
 # Current work
 
-## State (2026-12-09)
+## State (2026-12-10)
 
-**RI-0, RI-1a, RI-1b, RI-1c and RI-2 are complete:** the independent development identity service runs with account administration, and it can be backed up, verified, restored into a new environment and upgraded with a rehearsed rollback. Nothing uses it yet.
+**RI-3a is complete (storage engine and root validation).** RI-2 was accepted by the operator.
+
+- `storage/research_storage/`: configuration and cross-field checks; physical validation of the four roots (marker, `storage_id`, required mount by descriptor `mnt_id`, `st_dev` and fsid, fstype, source, owner, mode, no symlinks, root handle binding); failure classes `configuration` and `unavailable`; explicit, refusing initialization; canonical layout by immutable ids; descriptor-relative operations (list, metadata, streamed read, create, mkdir, rename, move, copy) that never overwrite; a fail-closed execution boundary; nine error categories. CLI `storage/bin/ri-storage`. Runbook: `storage/README.md`.
+- **Spark Chat reuse:** `safefs`, `verify_mount`, root validation, `StorageService` and file operations were copied and adapted from Spark Chat V2 `c07675bf`, with no runtime dependency (`storage/README.md` "Reuse").
+- **MongoDB:** `ri-dev-storage-mongodb` runs (8.0.38 by digest, authenticated, internal network, **no published port**, `restart: unless-stopped`). It holds only the deployment binding document (D-54).
+- **Dev storage root:** initialized at `~/.local/state/research-infra/dev/persistent` (local mode, empty layout, no principals). `dev.env` was changed (data UID/GID 1000, D-57; a real storage id; `RI_MONGODB_*`). The previous version is in `dev.env.pre-ri3a`.
+- **Evidence** (`~/code/agent-reports/research-infra/RI-3a-evidence/`):
+  - `scripts/test.sh`: 21 schemas, 82 examples; 184 unit tests OK, 58 of them engine tests;
+  - live acceptance on a local root and a disposable NAS directory: final run `ri3a-20261210T210540Z-c6957d` 78 PASS, 0 FAIL (an earlier run's intermittent NAS staging-cleanup failure was fixed; `acceptance/<run>/summary.json`);
+  - `db_test.py` 11/11 PASS (the first run was 10/11 because of a wrong test expectation);
+  - production snapshot unchanged except the new `ri-dev-storage-mongodb` container.
+- **Measurements:**
+  - validation: 0.28 ms local, 1.5–4.0 ms NAS (median, varies by run);
+  - listing 1 000 entries: about 15 ms on both;
+  - stat: about 0.15 ms;
+  - streaming create/copy/read: local about 4.5/4.5/1.1 GB/s, NAS about 116/59/118 MB/s, with 0 MiB RSS growth for 1 GiB and 512 MiB;
+  - MongoDB idle: 105 MiB, 201 MiB on disk.
+
+**Earlier (RI-0 to RI-2), complete:** the independent development identity service runs with account administration, and it can be backed up, verified, restored into a new environment and upgraded with a rehearsed rollback. Nothing uses it yet.
 
 - `identity/`: Keycloak 26.8.2 + PostgreSQL 17.12 (pinned digests, arm64), Compose project `ri-dev-identity`, `127.0.0.1:8480` only, state under the dev `RI_STATE_ROOT` (`~/.local/state/research-infra/dev/state`, D-29), realm `research` as code, two **synthetic** clients (`spark-chat-test`, `jupyterhub-test`, code + PKCE S256), admin-only immutable `principal_id`, eight synthetic accounts. Runbook: `identity/README.md`.
 - **RI-1b:** `identity/bin/research-admin` (account administration, JSON output, journaled), least-privilege client `research-admin` (D-35), relying-party authorization `clients/oidc_rp.py` replacing the Keycloak gate (D-34), explicit-only external linking (D-38), audit journal and event outbox under `$RI_STATE_ROOT/identity/` (D-36, D-40), realm migrations with `ri-identity configure` (D-37). The dev realm was migrated in place to realm version 2 and its eight RI-1a accounts reconciled (`adopt`), with unchanged Keycloak ids and `principal_id`s.
@@ -48,9 +66,23 @@
 
 ## Next
 
-**RI-3a: storage engine and root validation** (`docs/ROADMAP.md`). Not started.
+**RI-3b: authorization model and API** (`docs/ROADMAP.md`). Not started. RI-3c (stable identity) and RI-3d (trash and uploads) stay separate milestones.
 
 ## Decisions waiting for the operator
+
+From RI-3a:
+- D-57: dev data UID = operator UID 1000 (dev only; production D-20 still open);
+- D-54: MongoDB with no published port (RI-3b joins the internal network); confirm, or approve a loopback port;
+- D-56: root handle binding with explicit `rebind-root` (depends on Q-11 handle stability);
+- deviation 14: MongoDB deployed in RI-3a rather than RI-3b;
+- Q-09: hard-linked files are listed as unsupported; keep that or show them read-only.
+
+Carried forward, not resolved by RI-3a:
+- revocation grace and holder termination (D-11 / Q-03, RI-5);
+- installation of the host mount service as a root systemd unit (D-18, RI-5);
+- views root location (D-48 / Q-24, RI-5);
+- container internet and NAS access for research networks (D-52, `ip_unprivileged_port_start`, RI-8);
+- AnnData/Scanpy workload testing (Q-12; no local image has AnnData, RI-8).
 
 From RI-1c:
 - D-47 / Q-23: enable admin permissions v2 in the dev realm (closes L-12 delegation), optionally with the narrower candidate client;

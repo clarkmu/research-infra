@@ -1,6 +1,6 @@
 # Deployment and rollback
 
-**Status:** plan, except the development identity service (RI-1a, RI-1b), deployed in `dev`, and its backup, restore and upgrade procedure (RI-1c), exercised in disposable environments (`identity/README.md`).
+**Status:** plan, except the development identity service (RI-1a, RI-1b), deployed in `dev`, its backup, restore and upgrade procedure (RI-1c), exercised in disposable environments (`identity/README.md`), and the storage engine with its dev root and dev MongoDB (RI-3a, `storage/README.md`).
 
 ## Independent operation
 
@@ -21,7 +21,7 @@ The infrastructure must run, and be accepted, **before either application is int
 |---|---|---|
 | Identity | Docker Compose (Keycloak + PostgreSQL), `restart: unless-stopped`; `identity/compose.yaml` via `identity/bin/ri-identity` (RI-1a) | Ordinary containers |
 | Storage service | Docker Compose. One container as the data UID with `CAP_DAC_READ_SEARCH` only, binding the persistent root with `rslave`, the state root, and the socket directory | Same pattern as Spark Chat's API container, without the Docker socket |
-| MongoDB (`research_storage`) | Docker Compose, dedicated `mongod` with authentication, data under `RI_STATE_ROOT` | Avoids the shared, unauthenticated 27017 (audit §13) |
+| MongoDB (`research_storage`) | Docker Compose, dedicated `mongod` 8.0.38 (pinned digest) with authentication, data under `RI_STATE_ROOT`, internal network only, no published port; `storage/compose.yaml` via `storage/bin/ri-storage db` (RI-3a, project `ri-dev-storage`) | Avoids the shared, unauthenticated 27017 (audit §13) |
 | Host mount service | **Host systemd service** (root, host mount namespace) | It must create mounts in the host namespace for propagation. A container would need `--privileged` plus host mount namespace, which is no smaller. Installing it is a host-level change that needs approval (RI-5). |
 
 **Configuration:**
@@ -45,6 +45,25 @@ identity/bin/ri-identity --env <dest.env> restore <dir> --confirm-destination <d
 - A restore never overwrites: an occupied destination is refused, and replacing an environment means destroying it explicitly first (approval required for dev).
 - Rollback of a Keycloak upgrade is a restore of the pre-upgrade backup into an environment running the previous image digest. The database is never downgraded in place.
 - Backups and checkpoints stay on this host until an off-host location is decided (Q-22); the dev backup root is on the same disk as the service.
+
+## Storage engine and MongoDB (RI-3a)
+
+Runbook: `storage/README.md`.
+
+```sh
+storage/bin/ri-storage new-storage-id                 # once, into RI_STORAGE_ID
+storage/bin/ri-storage init-aux
+storage/bin/ri-storage init-root --confirm-storage-id <id>
+storage/bin/ri-storage validate
+storage/bin/ri-storage db init && storage/bin/ri-storage db up && storage/bin/ri-storage db configure
+storage/bin/ri-storage db health
+```
+
+- **Dev deployment (2026-12-10):** local root `~/.local/state/research-infra/dev/persistent` (storage id in `dev.env`), scratch and state under the same dev tree; MongoDB `ri-dev-storage-mongodb` running, `restart: unless-stopped`, state `$RI_STATE_ROOT/storage/`. `dev.env` was backed up to `dev.env.pre-ri3a` before the change (data UID/GID 1000, a real storage id, `RI_MONGODB_*`).
+- **Stop:** `storage/bin/ri-storage db down` (data kept). **Remove the database:** `storage/bin/ri-storage db destroy --yes` (deletes `$RI_STATE_ROOT/storage/mongodb` and secrets; dev holds only the binding document).
+- **Rollback of RI-3a in dev:** `db destroy --yes`; delete the dev persistent root (synthetic, contains only the marker and empty layout) and `$RI_STATE_ROOT/storage`, `RI_SCRATCH_ROOT`; restore `dev.env` from `dev.env.pre-ri3a`. Identity is untouched by RI-3a.
+- **Upgrades of MongoDB** are a digest change in `storage/compose.yaml`, rehearsed in an `ri-acc-*` environment with `db_test.py` first; no data beyond the binding exists before RI-3b.
+- **Acceptance (`storage/scripts/acceptance.py`)** creates only `<RI3A_LOCAL_BASE>/<run>/`, `<NAS mount>/ri-acc-ri3a/<run>/` and `ri-acc-ri3a-ro-*` containers (`--network none`, `cap_drop ALL`), and removes them all; it never unmounts, remounts or changes the NAS.
 
 ## Host propagation test (RI-2)
 

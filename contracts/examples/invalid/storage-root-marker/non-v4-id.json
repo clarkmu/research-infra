@@ -1,0 +1,2 @@
+{"why": "storage_id must be a canonical version-4 UUID.",
+ "instance": {"format": 1, "storage_id": "5C168743-E8D2-1A44-AC48-4C2F57762568", "created_at": "2026-12-10T20:43:25Z", "layout_version": 1}}

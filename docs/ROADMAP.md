@@ -84,7 +84,7 @@ Split into three small assignments.
 | Rollback | Disposable |
 | Exclusions | Production backups |
 
-## RI-2: Host-level mount propagation validation (operator-run, gate for RI-5). **Done (2026-12-09)**
+## RI-2: Host-level mount propagation validation (operator-run, gate for RI-5). **Done (2026-12-09), accepted by the operator (2026-12-10)**
 
 **Result notes.** Two operator runs. Run 1 (`ri2-20261210T010219Z-9e437f`): 25 PASS, 4 FAIL, 2 ERROR, 4 INFO; it exposed finding H-1 and five harness defects. Run 2 (`ri2-20261210T012150Z-14554b`, corrected harness): **33 PASS, 1 FAIL (REVOKE-1 sampling defect, semantics passed), 4 INFO**. Cleanup was verified after both runs and the production snapshot is identical. Details: `docs/SPIKE-FINDINGS.md` §RI-2.
 - **Demonstrated on the host:**
@@ -113,9 +113,23 @@ Split into three small assignments.
 
 ## RI-3: Storage service core
 
-Developed in research-infra by **copying** the relevant Spark Chat modules (root validation, `safefs`, file space, access) at a recorded commit. Spark Chat itself is not modified.
+Developed in research-infra by **copying** the relevant Spark Chat modules (root validation, `safefs`, file space, access) at a recorded commit. Spark Chat itself is not modified. RI-3a copied and adapted them at Spark Chat V2 `c07675bf` (`storage/README.md` "Reuse"); `access` is left for RI-3b.
 
-### RI-3a: Storage engine and root validation
+### RI-3a: Storage engine and root validation. **Done (2026-12-10)**, see result notes
+
+**Result notes.**
+- `storage/research_storage/` (config, rootcheck, mounts, initroot, layout, safefs, operations, service, engine, errors, cli), `storage/bin/ri-storage`, contract `storage-root-marker`, `error.category`.
+- Offline: 58 engine tests (`tests/test_storage_engine.py`), full suite 184 tests OK.
+- Live `storage/scripts/acceptance.py` final run `ri3a-20261210T210540Z-c6957d`: **78 PASS, 0 FAIL, 6 INFO** on a local ext4 root and a disposable NAS (NFSv3) directory. It covers:
+  - every validation case, including external mode pointed at a local directory that holds a valid root (zero files changed) and a missing required mount (zero files created);
+  - wrong source and wrong fstype;
+  - all operations with no-replace on both filesystems: `RENAME_NOREPLACE` on ext4, link/reserve on NFSv3;
+  - EROFS in a read-only container bind;
+  - symlink, traversal and concurrent-replacement attacks;
+  - 1 GiB (local) and 512 MiB (NAS) streamed with 0 MiB RSS growth.
+- An intermediate run (`…210018Z-804a73`) had 1 FAIL: an intermittent NFS `.nfs*` entry made staging cleanup fail and its error replaced the real one. Fixed (cleanup retries briefly, never raises, leftovers go to `sweep-staging`) and re-verified: 4 further NAS runs and the final run passed.
+- MongoDB `db_test.py`: 11/11 PASS on a disposable `ri-acc-ri3a-db` environment (first run 10/11: a wrong expectation about `listDatabases`, corrected).
+- Spike S4–S9, C1, C2 and C4 are covered by these regressions. **Deviation:** MongoDB was deployed here (assignment), not in RI-3b (DECISIONS deviation 14).
 
 | | |
 |---|---|
@@ -124,13 +138,13 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 | Acceptance | Spark Chat's storage tests ported and passing; spike S4–S9, C1, C2, C4 as regressions on a disposable NFS root **and** a local root; with the required mount absent or the marker missing: zero files created anywhere (checked by a before/after tree listing of the underlying directory) |
 | Security | Runs as the data UID; no network; fail closed |
 | Rollback | Disposable roots |
-| Exclusions | API server, authorization, MongoDB |
+| Exclusions | API server, authorization, stable identity, trash lifecycle, uploads, publication, mount authorization (MongoDB was moved in by the RI-3a assignment) |
 
 ### RI-3b: Authorization model and API
 
 | | |
 |---|---|
-| Scope | MongoDB `research_storage` (isolated `ri-dev` mongod container under `RI_STATE_ROOT`, never the shared 27017); spaces, projects, membership, shares; the single `access` decision point (principal-keyed); Unix-socket API per `storage-v1.openapi.yaml`; service tokens plus `SO_PEERCRED`; principal-status mirror (stub source until RI-8); outbox |
+| Scope | Collections in MongoDB `research_storage` (the instance exists since RI-3a, D-54; never the shared 27017); spaces, projects, membership, shares; the single `access` decision point (principal-keyed); Unix-socket API per `storage-v1.openapi.yaml`; service tokens plus `SO_PEERCRED`; principal-status mirror (stub source until RI-8); outbox |
 | Dependencies | RI-3a |
 | Acceptance | Response bodies validate against the contracts; another principal's resources return 404; revocation effective at the next request; stale status mirror means delegated access denied; token without `act_for_principals` refused; refuses to start against a database named `spark_chat` or `spark_chat_v2` |
 | Rollback | Disposable |

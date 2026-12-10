@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** proposed design (milestone RI-0). Only the contracts exist; no service is implemented.
+**Status:** proposed design (milestone RI-0), implemented progressively. Implemented: the identity service (RI-1) and the storage engine with root validation and its MongoDB instance (RI-3a, §5, §10). No API server, authorization or mount service exists yet.
 
 **Sources:**
 - the architecture audit, `~/code/agent-reports/research-infra/architecture-audit-2026-12-08T212607.md` (cited here as "audit §n");
@@ -114,7 +114,7 @@ Conventions carried from Spark Chat:
 - environment-file configuration with a refusal list of production database names;
 - isolated tests that cannot reach infrastructure.
 
-## 5. Storage roots and layout (proposed)
+## 5. Storage roots and layout (implemented in RI-3a)
 
 There are four separately configured host roots (`docs/STORAGE-CONFIGURATION.md`, `contracts/schemas/storage-config.schema.json`):
 
@@ -138,7 +138,15 @@ $RI_STORAGE_ROOT/                        validated root (marker .research-storag
   projects/<project_id>/files/           space project:<id>        → /research/Projects/<name>
   projects/<project_id>/trash/<t_id>/
   generated/<principal_id>/<run>/        space generated:<pid>     → /research/Generated (ro)
+  staging/op-<hex>/                      infrastructure staging for create and copy (D-53; never mounted)
 ```
+
+**RI-3a engine** (`storage/research_storage/`, `storage/README.md`):
+- **Layers:** `config` (parse, cross-check) → `rootcheck` (physical validation, failure class) → `service` (thread per call, process-wide slots, probe, circuit) → `engine` (public operations, error translation) → `operations` / `safefs` (descriptor-relative work beneath the validated root descriptor).
+- **Operations:** list (per-item `supported` and reason), metadata, streamed read, create file (staged, published by `linkat`), make directory, rename, move, copy (`copy_file_range`, staged, published without replace), capacity, availability, staging sweep, provisioning.
+- **No-replace everywhere:** `renameat2(RENAME_NOREPLACE)` where the filesystem supports it (local ext4); on the NAS (NFSv3, no `RENAME_NOREPLACE`) files move by `link` + verified `unlink` and directories by reserve-then-replace (D-55). Conflicts return `already_exists`; nothing is ever overwritten.
+- **Safety:** paths are bytes, validated syntactically (no absolute path, `.`, `..`, empty component, NUL, reserved names), then opened one component at a time with `O_PATH|O_NOFOLLOW`; symlinks, special files, multiply linked files and mount crossings are unsupported items. Torn reads and copies are detected by a size/mtime/ctime snapshot.
+- **Not yet:** authorization (RI-3b) and stable identity (RI-3c). The engine's space ids (`personal:<pid>`, …) and `expect=` parameter are the hooks those milestones attach to.
 
 - This keeps Spark Chat's existing `users/<_id>` and `projects/<id>` naming, so adopting the existing root needs no renames (audit §14 decision 7).
 - Trash and staging are siblings of the mounted directory. A trash move is a rename on the same export, which never copies and disappears from every container immediately.
@@ -283,3 +291,31 @@ sequenceDiagram
 
   Both are kept small, on Unix sockets only, with no network.
 - **Project collaborators are a trust relationship.** `nosymfollow` and the ContentsManager guard stop the symlink attacks. They do not stop a collaborator planting a malicious notebook. This is documented.
+
+## 10. Error model and frontend requirement (RI-3a)
+
+Every storage failure is one `StorageError` with a stable `code` and one of nine **categories** (`contracts/schemas/common.schema.json` `error.category`, `storage/research_storage/errors.py`):
+
+| Category (assignment term) | HTTP | Retryable | Codes | Default message |
+|---|---|---|---|---|
+| `file_unavailable` (file unavailable) | 404 | no | `not_found` | File not available. Access may have been revoked. |
+| `access_denied` (access denied or revoked) | 403 | no | `access_denied`, `access_revoked` | You do not have access to this item, or access was revoked. |
+| `read_only` (read-only) | 403 | no | `read_only_filesystem`, `read_only_space` | This location is read-only. |
+| `storage_unavailable` (storage unavailable) | 503 | **yes** | `storage_unavailable`, `storage_timeout`, `capacity_exhausted` | Research storage is temporarily unavailable. Try again shortly. |
+| `invalid_configuration` (invalid configuration) | 503 | no | `invalid_configuration` | Research storage is not available. An administrator has been notified. |
+| `identity_mismatch` (identity mismatch) | 409 | no | `identity_mismatch` | This item was replaced or changed since it was opened. Refresh and try again. |
+| `conflict` (conflict) | 409 | no | `already_exists`, `concurrent_change`, `not_empty` | An item with that name already exists, or the item changed. Refresh and try again. |
+| `invalid_path` (invalid or unsafe path) | 400 | no | `invalid_path`, `reserved_name`, `unsupported_item`, `not_a_directory`, `not_a_file`, `into_itself` | That name or location cannot be used. |
+| `operation_failed` (unexpected failure) | 500 (507 for `insufficient_storage`) | no | `operation_failed`, `insufficient_storage` | The operation could not be completed. |
+
+Most codes carry a more specific message (for example `already_exists`: "An item with that name already exists in this folder."); `not_found` always uses the category message.
+
+- Messages never contain host paths, credentials, mount sources or metadata the caller may not see; the internal `reason` goes only to logs (`to_log()`). A unit test checks every code.
+- `access_revoked` exists for RI-3b. In RI-3a nothing produces it, because nothing authorizes yet.
+
+**Frontend requirement** (recorded now, implemented at integration; no frontend changes in RI-3a):
+- When an item cannot be opened because it is missing or no longer shared, show **"File not available. Access may have been revoked."**
+- Show a more specific message when the cause is known (read-only, conflict, storage temporarily unavailable, invalid name).
+- After such an error, refresh the stale listing instead of leaving the vanished item visible.
+- No indefinite spinners and no automatic retry loops: `retryable` errors may be retried by the user, or once automatically with a bound.
+- Never display host paths, credentials or metadata the user is not authorized to see.
