@@ -84,27 +84,28 @@ Split into three small assignments.
 | Rollback | Disposable |
 | Exclusions | Production backups |
 
-## RI-2: Host-level mount propagation validation (operator-run, gate for RI-5). **In progress: run 1 done (2026-12-09), run 2 pending**
+## RI-2: Host-level mount propagation validation (operator-run, gate for RI-5). **Done (2026-12-09)**
 
-**Result notes (run 1, `ri2-20261210T010219Z-9e437f`):** 25 PASS, 4 FAIL, 2 ERROR, 4 INFO. Cleanup was verified and the production snapshot is unchanged.
+**Result notes.** Two operator runs. Run 1 (`ri2-20261210T010219Z-9e437f`): 25 PASS, 4 FAIL, 2 ERROR, 4 INFO; it exposed finding H-1 and five harness defects. Run 2 (`ri2-20261210T012150Z-14554b`, corrected harness): **33 PASS, 1 FAIL (REVOKE-1 sampling defect, semantics passed), 4 INFO**. Cleanup was verified after both runs and the production snapshot is identical. Details: `docs/SPIKE-FINDINGS.md` §RI-2.
 - **Demonstrated on the host:**
-  - propagation into running unprivileged containers (`rslave`);
-  - exact class flags, a ro share refusing all 17 write classes, and the D-22 home flags;
-  - Python, R and NumPy continuing with no restart; grant visibility within the mount syscall;
-  - personal isolation and the projects matrix on local disk and NAS; Generated Results as one physical file;
-  - symlink and race safety of the preparation; the busy-revocation semantics;
-  - container isolation, and the internal network having no route to the NAS;
+  - propagation into running unprivileged containers (`rslave`), synchronous with the mount syscall;
+  - atomic read-only grants: 7 779 grant/withdraw cycles under a concurrent write hammer, 0 writes;
+  - P3 reproduced as unsafe (legacy bind + remount leaves the container copy writable);
+  - kernel APIs (`open_tree`, `mount_setattr` incl. `nosymfollow`, `move_mount`, `fsmount`, `openat2`);
+  - containment with a private views root (no view mount in any other namespace);
+  - exact class flags, D-22, Python, R and NumPy continuing with no restart;
+  - personal isolation, projects on local disk and NAS, Generated Results as one physical file;
+  - symlink and race safety of preparation; busy withdrawal with holder detection and targeted termination;
+  - container isolation and the NAS network controls (internal network: no route; bridges: host rule);
   - failing closed on a missing mount or a wrong identity.
-- **New findings:** H-1 (the views root must be made private after attach, D-48), downgrade by replacement (D-50), transient `EBUSY` (D-51) and NFS identity by handle (H-4).
-- **Not yet shown:** ATOMIC-1 (no writable window under a concurrent hammer), ATOMIC-2 (P3 on the host) and ENV-1/2. A harness error stopped them.
-- The four FAILs were three harness defects (LIFE-3, REVOKE-2, NAS-1) and finding H-1 (SETUP-1). Details are in `docs/SPIKE-FINDINGS.md` §RI-2.
+- **Findings carried to RI-5:** D-48 to D-52, H-1 to H-6. AnnData unverified (in no local image).
 
 | | |
 |---|---|
 | Scope | Re-run spike P1–P5 and D, R tests on the **real host mount namespace**, with sudo, against a disposable root and scratch: shared view tmpfs under a disposable `RI_VIEWS_ROOT`, container bound `rslave`, grants by a host root process using `open_tree` + `mount_setattr` + `move_mount`; verify flags in the container's mountinfo; the P3 legacy path must be shown unsafe and refused; home attach-then-bind flag retention (D-22) |
 | Dependencies | RI-0; operator with sudo; a maintenance window is not required (disposable resources only) |
 | Deliverables | `scripts/host-propagation-test/` (prepared by an agent, run by the operator), log, report |
-| Acceptance | P1, P2, P4 PASS on the host; P3 reproduced and refused by the procedure; flags (`ro,nosuid,nodev,nosymfollow`) verified inside an unprivileged JupyterLab container; revocation holders detected; cleanup leaves no mounts (`findmnt` diff) |
+| Acceptance (met) | P1, P2, P4 PASS on the host; P3 reproduced and refused by the procedure; flags (`ro,nosuid,nodev,nosymfollow`) verified inside an unprivileged JupyterLab container; revocation holders detected; cleanup leaves no mounts (`findmnt` diff) |
 | Security | Disposable paths only; never under an existing application root; cleanup script with `umount -R` of the disposable view root only |
 | Rollback | Cleanup script; a reboot also clears tmpfs views |
 | Exclusions | Installing the host mount service; touching `jupyterhub-dev` containers |

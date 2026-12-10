@@ -190,7 +190,7 @@ sequenceDiagram
 - Mounts are always attached with flags set on the detached tree before attach. Legacy `bind` followed by `remount` is forbidden: in spike P3 it left a propagated copy writable.
 - Docker local volumes are never used for delegated mounts: they ignore `nosymfollow` (spike S2).
 - **Fallback, demonstrated in spike D1–D5:** direct injection into the container mount namespace (`setns` + `move_mount`). It satisfies the same contract, but the helper must enter container namespaces.
-- **Host status (RI-2 run 1, 2026-12-09):** propagation into running unprivileged containers is demonstrated on the real host, with the flags above, Python and R visibility within milliseconds and no restart. Acceptance still needs run 2 (concurrent write hammer, ATOMIC-1). Evidence and analysis: `docs/SPIKE-FINDINGS.md` §RI-2.
+- **Host status: accepted (RI-2, 2026-12-09).** Propagation into running unprivileged containers is demonstrated on the real host, with the flags above, atomic read-only grants under a concurrent write hammer (0 writes in 7 779 cycles), Python and R visibility within milliseconds, and no restart. Evidence and analysis: `docs/SPIKE-FINDINGS.md` §RI-2.
 
 ### 6.1 Mount topology (as measured on the host in RI-2)
 
@@ -199,6 +199,7 @@ HOST mount namespace (hostmount, dockerd, containerd, init)
 /  (shared:1)
 └── /run  (tmpfs, shared:5; ~20 processes of sandboxed systemd services, JupyterHub's included, have /run as master:5)
     └── $RI_VIEWS_ROOT              tmpfs, attached then made PRIVATE   ← stops anything below from reaching those services
+                                    (an empty copy of this root still appears in 17 service namespaces: Q-24)
         ├── views/<view_id>         tmpfs nosuid,nodev,noexec, SHARED (own peer group N)
         │   ├── Personal            grant: clone of users/<pid>/personal, rw nosuid,nodev         shared:G1 (fresh group,
         │   ├── Generated           grant: ro nosuid,nodev,nosymfollow,noexec                    shared:G2  never the source's)
@@ -222,7 +223,8 @@ Rules the host run added (RI-5 requirements, D-48 to D-52):
 - An ordinary unmount is retried on `EBUSY` within a short budget, because path walks make a mount transiently busy. After that it falls back to the §7 procedure (lazy detach, holder scan).
 - The service never keeps descriptors into a view it is tearing down (H-3).
 - Mount identity is verified by handle or inode, never by the mountinfo `root` field, which is `/` for NFS (H-4).
-- Research containers join only `--internal` networks (`ENETUNREACH` to the NAS); ordinary bridges were refused by something not yet identified (Q-10).
+- Never a classic `mount --bind` of a source: besides P3 it joins the source's peer group (`/`, H-6).
+- Research containers join only `--internal` networks (`ENETUNREACH` to the NAS). Ordinary bridges were refused only because of an existing host `DOCKER-USER` rule, which research-infra does not own (Q-10).
 
 ## 7. Revocation as bounded staleness
 

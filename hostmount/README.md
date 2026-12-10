@@ -1,6 +1,6 @@
 # hostmount/
 
-**Status:** not implemented. Milestone RI-5. **Acceptance is gated on RI-2**, the real host-level propagation test. Run 1 demonstrated propagation on the host; run 2 is pending for the atomicity hammer. The candidate grant procedure (D-49) is in `scripts/host-propagation-test/mountlib.py`, which is test tooling and not this service. The host rules RI-5 must follow (D-48 to D-52) are in `docs/ARCHITECTURE.md` §6.1:
+**Status:** not implemented. Milestone RI-5. **Acceptance is gated on RI-2**, the real host-level propagation test. RI-2 is accepted (two operator runs, 2026-12-09). The candidate grant procedure (D-49) is in `scripts/host-propagation-test/mountlib.py`, which is test tooling and not this service. The host rules RI-5 must follow (D-48 to D-52) are in `docs/ARCHITECTURE.md` §6.1:
 - a private views root;
 - a fresh peer group per grant;
 - downgrade by replacement;

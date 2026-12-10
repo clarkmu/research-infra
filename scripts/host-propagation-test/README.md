@@ -84,7 +84,7 @@ A reboot also clears the `/run` tmpfs mounts. `cleanup` stays the way to remove 
 | Run | Result | Notes |
 |---|---|---|
 | 1 `ri2-20261210T010219Z-9e437f` (2026-12-09) | 25 PASS, 4 FAIL, 2 ERROR, 4 INFO; cleanup verified; production snapshot unchanged | Two genuine findings (view base became shared under `/run`; EBUSY during active access) and five harness defects, analysed in `codex-response.md` and `docs/SPIKE-FINDINGS.md` §RI-2. Harness corrected: base made private after attach, PROP-3 containment scan, LIFE-3 closes the service-held view descriptor, ATOMIC-1 retries EBUSY (counted), REVOKE-2 tracks the withdrawn mount ids, NAS-1 identifies NFS mounts by inode, NAS-2 records firewall rules read-only, `uname` fix, no bytecode |
-| 2 | pending | Same command as above |
+| 2 `ri2-20261210T012150Z-14554b` (2026-12-09) | **33 PASS, 1 FAIL, 4 INFO**; cleanup verified; production snapshot unchanged; run 1's root-owned bytecode cache removed | Acceptance. The REVOKE-1 FAIL was a sampling defect (two reads of the 0.2 s compute status within one interval); its semantics passed. Fixed afterwards (waits for a fresh status), so the committed `ri2_host_test.py` differs from the run-2 file only there; run 2's hashes are in its `run.json` |
 
 ## Tests (IDs used in the evidence and the RI-2 report)
 

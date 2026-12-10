@@ -57,7 +57,8 @@ Runbook: `scripts/host-propagation-test/README.md`. It is operator-run, with one
   - two labelled networks.
 - **Removes:** everything it created. It then verifies that no process's mountinfo mentions the run.
 - **Rollback:** `ri2_host_test.py cleanup --run-id <id>`. A reboot also clears the `/run` mounts.
-- **Run 1 (2026-12-09):** the production snapshot before and after was identical, and the host mount count was 85 before and after.
+- **Runs 1 and 2 (2026-12-09):** the production snapshot before, after run 1 and after run 2 was identical; the 12 other containers kept their ids and uptimes; the host mount count was 85 before and after each run.
+- **Host baseline note:** NAS reachability from ordinary Docker bridges is currently blocked by an operator rule in `DOCKER-USER` (reject out of the NAS-facing interface). research-infra relies on `--internal` networks instead (D-52), and must not remove or depend solely on that rule.
 
 Deployment consequence for RI-5 (D-48): the production views root, for example `/run/research-infra/views`, is a tmpfs made private after it is attached, and hostmount verifies that before serving. An empty copy of it appears in the namespaces of sandboxed systemd services (Q-24). Rollback of RI-5 stays "stop the unit, unmount the views root recursively".
 

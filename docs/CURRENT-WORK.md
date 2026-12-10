@@ -2,7 +2,7 @@
 
 ## State (2026-12-09)
 
-**RI-0, RI-1a, RI-1b and RI-1c are complete; RI-2 is in progress (one privileged run done, one pending):** the independent development identity service runs with account administration, and it can be backed up, verified, restored into a new environment and upgraded with a rehearsed rollback. Nothing uses it yet.
+**RI-0, RI-1a, RI-1b, RI-1c and RI-2 are complete:** the independent development identity service runs with account administration, and it can be backed up, verified, restored into a new environment and upgraded with a rehearsed rollback. Nothing uses it yet.
 
 - `identity/`: Keycloak 26.8.2 + PostgreSQL 17.12 (pinned digests, arm64), Compose project `ri-dev-identity`, `127.0.0.1:8480` only, state under the dev `RI_STATE_ROOT` (`~/.local/state/research-infra/dev/state`, D-29), realm `research` as code, two **synthetic** clients (`spark-chat-test`, `jupyterhub-test`, code + PKCE S256), admin-only immutable `principal_id`, eight synthetic accounts. Runbook: `identity/README.md`.
 - **RI-1b:** `identity/bin/research-admin` (account administration, JSON output, journaled), least-privilege client `research-admin` (D-35), relying-party authorization `clients/oidc_rp.py` replacing the Keycloak gate (D-34), explicit-only external linking (D-38), audit journal and event outbox under `$RI_STATE_ROOT/identity/` (D-36, D-40), realm migrations with `ri-identity configure` (D-37). The dev realm was migrated in place to realm version 2 and its eight RI-1a accounts reconciled (`adopt`), with unchanged Keycloak ids and `principal_id`s.
@@ -32,20 +32,23 @@
 - `identity/bin/ri-identity lifecycle-test --yes`: restart persistence without re-import, two deployments from empty state with identical realm fingerprint `96fbfbec…`, acceptance with memory sampling. Reports in `~/.local/state/research-infra/dev/state/reports/identity/`.
 - Keycloak 664 MiB idle / 655 MiB peak during tests; PostgreSQL 54 MiB; database 53 MB; images 475 MB + 303 MB (264 + 118 MB compressed); ~32 s to healthy from empty, ~24 s on restart.
 
-**RI-2 (in progress): host-level mount propagation.** The operator ran `scripts/host-propagation-test/ri2_host_test.py` once with sudo (run `ri2-20261210T010219Z-9e437f`). Evidence is in `~/code/agent-reports/research-infra/RI-2-evidence/`.
-- **Results:** 25 PASS, 4 FAIL, 2 ERROR, 4 INFO. Cleanup was verified, and the production snapshot before and after is identical.
-- **Demonstrated on the host:** propagation into running unprivileged containers with atomic class flags, no restarts, and Python, R and NumPy workloads on local disk and the NAS. The run also covered:
-  - isolation;
-  - symlink and race safety;
-  - busy-revocation semantics;
-  - D-22;
-  - an internal network with no route to the NAS.
-- **Findings:** H-1 to H-5, D-48 to D-52. The most important: a views root under `/run` must be made private **after** it is attached, or every grant also reaches the namespaces of sandboxed host services, JupyterHub's among them. Also, a rw→ro change must replace the mount, not modify it.
-- **Corrected for run 2:** five harness defects. AnnData is unverified (it is in no local image).
+**RI-2 (done): host-level mount propagation.** Two operator `sudo` runs of `scripts/host-propagation-test/ri2_host_test.py`. Evidence: `~/code/agent-reports/research-infra/RI-2-evidence/`.
+- **Run 1** `ri2-20261210T010219Z-9e437f`: 25 PASS, 4 FAIL, 2 ERROR, 4 INFO. It exposed H-1 and five harness defects.
+- **Run 2** `ri2-20261210T012150Z-14554b`: **33 PASS, 1 FAIL, 4 INFO.** The FAIL (REVOKE-1) is a sampling defect: all its semantic checks passed. Cleanup was verified after both runs, and the production snapshot before, after run 1 and after run 2 is identical.
+- **Demonstrated on the host:**
+  - propagation into running unprivileged containers;
+  - atomic read-only grants: 7 779 cycles under a write hammer, 0 writes;
+  - P3 reproduced as unsafe;
+  - the kernel mount API;
+  - containment with a private views root;
+  - busy withdrawal with holder detection;
+  - container and NAS isolation;
+  - Python, R and NumPy workloads on local disk and the NAS with no restart.
+- **Findings and decisions:** H-1 to H-6, D-48 to D-52. Spike I11 is explained: an existing host `DOCKER-USER` rule rejects container traffic to the NAS interface. AnnData is unverified (in no local image).
 
 ## Next
 
-**RI-2 run 2** (operator, one sudo command, in `codex-response.md` and `scripts/host-propagation-test/README.md`). It is needed for ATOMIC-1/2 (the concurrent write hammer during atomic ro grants, and P3 on the host), ENV-1/2, and the corrected SETUP-1, PROP-3, LIFE-3, REVOKE-2, NAS-1 and NAS-2 checks. After it: RI-2 acceptance, then RI-3a (not started).
+**RI-3a: storage engine and root validation** (`docs/ROADMAP.md`). Not started.
 
 ## Decisions waiting for the operator
 
@@ -67,6 +70,15 @@ Earlier, still open (they block later milestones):
 - D-12 / Q-08: Generated Results single copy;
 - D-20: the data UID;
 - D-21: the persistent root location;
-- D-22: home flag retention (mechanism verified on the host in RI-2; still proposed);
-- D-48 to D-52 (RI-2): views root private after attach, grant procedure, downgrade by replacement, EBUSY retry budget, `--internal` research networks; Q-24 (empty views-root copy in sandboxed services);
+- D-22: home flag retention (mechanism verified on the host in RI-2; still proposed).
+
+From RI-2, each for the milestone that needs it:
+- RI-5: D-48 views-root location (`/run/research-infra/views` proposed) and Q-24, the empty copy of it inside sandboxed host services (JupyterHub's included): accept, or choose another location;
+- RI-5: D-51 `EBUSY` retry budget (2 s proposed; at most 4 retries observed);
+- RI-5: D-11 / Q-03 holder termination (RI-2 showed lazy detach leaves writers working until released or killed);
+- RI-5: Q-06 mountinfo disclosure of host paths and principal ids for local roots;
+- RI-5 / D-18: approval to install the host mount service as a root systemd unit;
+- RI-8: D-52 `--internal` research networks, and `ip_unprivileged_port_start` in research containers (0 today);
+- RI-8: Q-12 image with AnnData for the workload regression;
+- RI-9: Q-10 follow-up: the existing `DOCKER-USER` NAS-interface reject rule is an operator rule outside research-infra; keep it as a second layer and record it in the host baseline;
 - Q-15: scratch limit enforcement.

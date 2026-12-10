@@ -974,7 +974,13 @@ class Experiment:
         res["others_still"] = {mp: cflags(self.pids["bob1"], mp) for mp in
                                ("/research/Personal", "/research/Projects/p1", "/research/Projects/p2", "/research/Generated")}
         res["other_access"] = wb.ask("py", "read", p="/research/Projects/p2/table.csv")
+        # run 2: the compute worker refreshes its status every 0.2 s and this test can finish faster, so the second
+        # sample was the same snapshot (n unchanged) although the loop kept running. Wait for a fresh status.
+        t_wait = time.monotonic()
         c1 = wb.status("compute")
+        while c1["n"] == c0["n"] and time.monotonic() - t_wait < 3:
+            time.sleep(0.05)
+            c1 = wb.status("compute")
         res["compute"] = {"n_before": c0["n"], "n_after": c1["n"], "max_gap_s": c1["max_gap"], "file_errors": c1["file_errors"]}
         ok = (timing["py_seen"] and res["new_open"].get("error") == "ENOENT" and res["mount_present"] is None
               and all(res["others_still"].values()) and res["other_access"].get("ok") and c1["n"] > c0["n"])
