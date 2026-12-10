@@ -51,6 +51,9 @@ class ServiceSettings:
     long_timeout: float = 3600.0
     probe_interval: float = 10.0
     probe_timeout: float = 5.0
+    # Seconds a caller may wait for a free worker before capacity_exhausted (RI-3b API: 2.0).
+    # 0 keeps RI-3a's fail-fast admission. Bounded: a hung root cannot queue callers forever.
+    admission_wait: float = 0.0
 
     @property
     def freshness(self) -> float:
@@ -245,10 +248,15 @@ class StorageService:
             handle = self._handle
         if state != AVAILABLE or handle is None:
             raise Unavailable(reason or "unavailable", category or rc.UNAVAILABLE)
-        with self._accounting.lock:
-            if self._accounting.operations >= self.settings.workers:
+        deadline = time.monotonic() + self.settings.admission_wait
+        while True:
+            with self._accounting.lock:
+                if self._accounting.operations < self.settings.workers:
+                    self._accounting.operations += 1
+                    break
+            if time.monotonic() >= deadline:
                 raise Unavailable("capacity_exhausted")
-            self._accounting.operations += 1
+            time.sleep(0.002)
         if not handle.acquire():
             self._release_slot()
             raise Unavailable("storage_rebinding")

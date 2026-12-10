@@ -86,6 +86,23 @@ The parser is `storage/research_storage/config.py` (`scripts/storage_config.py <
 
 `RI_MONGODB_PROJECT`, `RI_MONGODB_MEM_LIMIT`, `RI_MONGODB_CPUS` and `RI_MONGODB_CACHE_GB` are defined by RI-3a (`storage/README.md`); `RI_MONGODB_UID/GID` are set by the CLI, not the env file.
 
+### Storage API variables (RI-3b)
+
+Set in the env file and passed to the API container by `ri-storage api up`. The container's socket, registry and password paths are fixed by `storage/compose.yaml`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RI_STORAGE_API_IMAGE` | `ri-storage-api:0.2.0` | Locally built image (`ri-storage api build`) |
+| `RI_STORAGE_API_BIND` | local: the persistent root; external: the required mount | The one host directory bound into the API container (same absolute path). It must contain the persistent root and must not overlap scratch, state or views. For an NFS root, bind a subdirectory rather than the whole export, and set the container's `RI_STORAGE_REQUIRED_MOUNT` to it and `RI_STORAGE_MOUNT_SOURCE` to `server:/export/<subdir>` (what the kernel reports for that bind, D-67) |
+| `RI_STORAGE_API_STATUS_MAX_AGE` | 60 | Seconds a principal-status mirror is trusted (1–3600) |
+| `RI_STORAGE_API_SHARING` | `identity-pinned` | `identity-pinned` (development only; refused in production, D-64) or `disabled` |
+| `RI_STORAGE_API_MEM_LIMIT`, `RI_STORAGE_API_CPUS` | `512m`, `2.0` | Container limits |
+| `RI_STORAGE_API_SOCKET_MODE` | `0600` | acceptance only: `0666` to prove the `SO_PEERCRED` refusal; the server accepts `0600` or `0660` elsewhere |
+| `RI_STORAGE_API_TEST_FAULTS` | — | acceptance only: `relay_disabled` (interrupted outbox relay) |
+| `RI_STORAGE_API_DATABASE` | `research_storage` | acceptance only. The service refuses any other name, any user but `ri_storage`, and loopback or host-gateway database hosts |
+
+Server-side only (inside the container): `RI_STORAGE_API_MAX_PUT_BYTES` (64 MiB) and `RI_STORAGE_API_WORKERS` (8 engine workers). Files under `$RI_STATE_ROOT/storage/` (all 0700 directories and 0600 files, created by `ri-storage api init`): `api/run/api.sock`; `api/config/clients.json` (token digests); `api/config/principals.json` (synthetic status source); `secrets/api-clients/<client>.token` (issued tokens, handed to the client process only).
+
 **Change from Spark Chat.** Spark Chat treats an unset required mount as "local, no mount check". research-infra makes local storage an explicit `RI_STORAGE_MODE=local`, so a deployment can never become local by omission.
 
 ## Example environments

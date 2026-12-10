@@ -22,8 +22,20 @@ Root and layout (JSON output):
 Metadata database (Compose project RI_MONGODB_PROJECT; dev and acceptance only):
   db init | up | down | status | configure | health | measure | logs | destroy [--yes]
 
+Storage API (RI-3b; same Compose project, container <project>-api, Unix socket only):
+  api init                  state directories, empty client registry and principal registry
+  api build                 build the image (storage/api.Dockerfile; pinned base and wheels)
+  api up | down | status | logs | health | measure | socket
+  api client add ID --application APP --capability CAP [...] [--peer-uid UID ...] [--expires-in S]
+  api client rotate ID | disable ID | enable ID | list
+                            tokens are written to $RI_STATE_ROOT/storage/secrets/api-clients/ID.token
+                            (0600) and never printed; the service stores only their SHA-256
+  principal set PID --status active|disabled [--app APP ...] | remove PID | list
+                            the SYNTHETIC principal-status source (dev and acceptance only)
+  authz reconcile           relay pending events and report inconsistent metadata
+
 The env file defaults to $RI_ENV_FILE, then ~/.config/research-infra/dev.env.
-Production is refused (RI-3a has no production deployment).
+Production is refused (no production deployment before its milestone).
 """
 from __future__ import annotations
 
@@ -42,11 +54,15 @@ from pathlib import Path
 from . import config as cfg
 from . import initroot
 from . import rootcheck as rc
+from . import serviceauth
+from .principals import validate_registry
 from .engine import StorageEngine, public
 from .errors import StorageError
 
 STORAGE_DIR = Path(__file__).resolve().parents[1]
+REPO_DIR = STORAGE_DIR.parent
 COMPOSE = STORAGE_DIR / "compose.yaml"
+API_IMAGE = "ri-storage-api:0.2.0"
 EXIT_OK, EXIT_ERROR, EXIT_CONFIG, EXIT_UNAVAILABLE, EXIT_REFUSED = 0, 1, 2, 3, 4
 
 
@@ -162,6 +178,12 @@ class Db:
         mongo = cfg.env_extra(env, "RI_MONGODB_")
         allowed = {"RI_MONGODB_PROJECT", "RI_MONGODB_MEM_LIMIT", "RI_MONGODB_CPUS", "RI_MONGODB_CACHE_GB"}
         unknown = sorted(set(mongo) - allowed)
+        api = cfg.env_extra(env, "RI_STORAGE_API_")
+        api_allowed = {"RI_STORAGE_API_IMAGE", "RI_STORAGE_API_MEM_LIMIT", "RI_STORAGE_API_CPUS",
+                       "RI_STORAGE_API_STATUS_MAX_AGE", "RI_STORAGE_API_SHARING", "RI_STORAGE_API_BIND"}
+        if environment == "acceptance":  # test-only knobs (the server refuses them elsewhere too)
+            api_allowed |= {"RI_STORAGE_API_SOCKET_MODE", "RI_STORAGE_API_TEST_FAULTS", "RI_STORAGE_API_DATABASE"}
+        unknown += sorted(set(api) - api_allowed)
         if unknown:
             raise SystemExit(fail(EXIT_CONFIG, error="unknown_variables", variables=unknown))
         self.project = mongo.get("RI_MONGODB_PROJECT", "")
@@ -181,9 +203,35 @@ class Db:
             "RI_MONGODB_CPUS": mongo.get("RI_MONGODB_CPUS", "1.0"),
             "RI_MONGODB_CACHE_GB": mongo.get("RI_MONGODB_CACHE_GB", "0.25"),
         }
+        p = config["persistent"]
+        self.bind = api.get("RI_STORAGE_API_BIND") or (p["root"] if p["mode"] == "local" else p["required_mount"])
+        self._check_bind(config)
+        self.api_dir = self.state / "api"
+        self.api_run, self.api_config = self.api_dir / "run", self.api_dir / "config"
+        self.token_dir = self.secrets / "api-clients"
+        self.api_container = f"{self.project}-api"
+        self.compose_env.update({
+            "RI_DATA_UID": str(config["data_uid"]), "RI_DATA_GID": str(config["data_gid"]),
+            "RI_STORAGE_MODE": p["mode"], "RI_STORAGE_ROOT": p["root"], "RI_STORAGE_ID": p["storage_id"],
+            "RI_STORAGE_REQUIRED_MOUNT": p.get("required_mount", ""), "RI_STORAGE_MOUNT_FSTYPE": p.get("mount_fstype", ""),
+            "RI_STORAGE_MOUNT_SOURCE": p.get("mount_source", ""), "RI_SCRATCH_ROOT": config["scratch"]["root"],
+            "RI_VIEWS_ROOT": config["views"]["root"], "RI_STORAGE_API_BIND": self.bind,
+            "RI_STORAGE_API_IMAGE": api.get("RI_STORAGE_API_IMAGE", API_IMAGE)})
+        for key in api:
+            self.compose_env.setdefault(key, api[key])
         for var in ("DOCKER_HOST", "DOCKER_CONFIG"):
             if var in os.environ:
                 self.compose_env[var] = os.environ[var]
+
+    def _check_bind(self, config) -> None:
+        """The API container sees only the persistent root (or the directory holding it):
+        never the state, scratch or views roots, never /."""
+        bind, root = self.bind, config["persistent"]["root"]
+        if not bind.startswith("/") or bind == "/" or not cfg.within(root, bind):
+            raise SystemExit(fail(EXIT_CONFIG, error="RI_STORAGE_API_BIND must be the persistent root or a directory above it"))
+        for name in ("scratch", "state", "views"):
+            if cfg.within(config[name]["root"], bind) or cfg.within(bind, config[name]["root"]):
+                raise SystemExit(fail(EXIT_CONFIG, error=f"RI_STORAGE_API_BIND overlaps the {name} root"))
 
     def compose(self, *args, capture=False, check=True):
         cmd = ["docker", "compose", "-f", str(COMPOSE), "--project-directory", str(STORAGE_DIR), *args]
@@ -274,7 +322,7 @@ def cmd_db(args, config, env) -> int:
     elif action == "up":
         created = db.init()
         t0 = time.monotonic()
-        db.compose("up", "-d", "--wait", "--wait-timeout", "120")
+        db.compose("up", "-d", "--wait", "--wait-timeout", "120", "mongodb")
         healthy_after = round(time.monotonic() - t0, 2)
         result = db.configure()
         out({"init": created, "healthy_after_seconds": healthy_after, "configure": result})
@@ -307,6 +355,204 @@ def cmd_db(args, config, env) -> int:
                 shutil.rmtree(path)
         out({"destroyed": db.project})
     return EXIT_OK
+
+
+# -------------------------------------------------------------------- api ---
+
+def _private_dir(path: Path) -> None:
+    if not path.exists():
+        path.mkdir(mode=0o700)
+    st = path.lstat()
+    if not path.is_dir() or path.is_symlink() or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        raise SystemExit(fail(EXIT_CONFIG, error="state_directory_unsafe", path=path.name))
+
+
+def _write_private_json(path: Path, document) -> None:
+    tmp = path.with_name("." + path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(document, f, indent=2, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path):
+    st = path.lstat()
+    if path.is_symlink() or st.st_mode & 0o077 or st.st_uid != os.geteuid():
+        raise SystemExit(fail(EXIT_CONFIG, error="file_unsafe", file=path.name))
+    return json.loads(path.read_text())
+
+
+def api_init(db: Db) -> dict:
+    created = db.init()["created"]
+    for path in (db.api_dir, db.api_run, db.api_config, db.token_dir):
+        existed = path.exists()
+        _private_dir(path)
+        if not existed:
+            created.append(str(path.relative_to(db.config["state"]["root"])))
+    clients, principals = db.api_config / "clients.json", db.api_config / "principals.json"
+    if not clients.exists():
+        _write_private_json(clients, {"version": 1, "clients": []})
+        created.append("storage/api/config/clients.json")
+    if not principals.exists():
+        _write_private_json(principals, {"version": 1, "principals": {}})
+        created.append("storage/api/config/principals.json")
+    return {"created": created}
+
+
+def _registry(db: Db):
+    path = db.api_config / "clients.json"
+    document = _read_json(path)
+    serviceauth.parse_registry(document, environment=db.config["environment"], data_uid=db.config["data_uid"])
+    return path, document
+
+
+def cmd_api(args, config, env) -> int:
+    db = Db(config, env)
+    action = args.action
+    if action == "init":
+        out(api_init(db))
+    elif action == "build":
+        r = subprocess.run(["docker", "build", "-f", str(STORAGE_DIR / "api.Dockerfile"), "-t",
+                            db.compose_env["RI_STORAGE_API_IMAGE"], "--label", "org.research-infra.component=storage-api",
+                            str(REPO_DIR)], env=db.compose_env)
+        if r.returncode:
+            return fail(EXIT_ERROR, error="build_failed")
+        inspect = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}} {{.Architecture}} {{.Size}}",
+                                  db.compose_env["RI_STORAGE_API_IMAGE"]], text=True, capture_output=True)
+        image_id, arch, size = inspect.stdout.split()
+        out({"image": db.compose_env["RI_STORAGE_API_IMAGE"], "id": image_id, "architecture": arch, "bytes": int(size)})
+    elif action == "up":
+        api_init(db)
+        _registry(db)
+        t0 = time.monotonic()
+        db.compose("up", "-d", "--wait", "--wait-timeout", "120", "mongodb")
+        configured = db.configure()
+        if not configured.get("ok"):
+            out({"configure": configured})
+            return EXIT_ERROR
+        t1 = time.monotonic()
+        r = db.compose("up", "-d", "--wait", "--wait-timeout", "120", "api", check=False)
+        status = subprocess.run(["docker", "inspect", "--format", "{{.State.Health.Status}}", db.api_container],
+                                text=True, capture_output=True).stdout.strip()
+        out({"configure": configured, "api_healthy_after_seconds": round(time.monotonic() - t1, 2),
+             "total_seconds": round(time.monotonic() - t0, 2), "api_health": status or "absent",
+             "socket": str(db.api_run / "api.sock")})
+        return EXIT_OK if r.returncode == 0 and status == "healthy" else EXIT_UNAVAILABLE
+    elif action == "down":
+        db.compose("stop", "api")
+        db.compose("rm", "-f", "api")
+        out({"down": db.api_container})
+    elif action == "status":
+        db.compose("ps", "-a")
+    elif action == "logs":
+        db.compose("logs", "--tail", "200", "api")
+    elif action == "health":
+        r = subprocess.run(["docker", "exec", db.api_container, "python", "-m", "research_storage.healthcheck",
+                            "--print"], text=True, capture_output=True)
+        try:
+            body = json.loads(r.stdout)
+        except ValueError:
+            return fail(EXIT_UNAVAILABLE, error="api_unreachable")
+        out(body)
+        return EXIT_OK if body.get("status") != "unavailable" else EXIT_UNAVAILABLE
+    elif action == "measure":
+        result = {}
+        for name in (db.api_container, db.container):
+            r = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{json .}}", name], text=True,
+                               capture_output=True)
+            if r.returncode == 0 and r.stdout.strip():
+                s = json.loads(r.stdout)
+                result[name] = {"mem_usage": s.get("MemUsage"), "cpu": s.get("CPUPerc"), "pids": s.get("PIDs")}
+        out(result)
+    elif action == "socket":
+        print(db.api_run / "api.sock")
+    return EXIT_OK
+
+
+def cmd_api_client(args, config, env) -> int:
+    db = Db(config, env)
+    path, document = _registry(db)
+    clients = document["clients"]
+    entry = next((c for c in clients if c["client_id"] == args.id), None) if args.id else None
+
+    def issue(target) -> str:
+        token = serviceauth.new_token()
+        target["token_sha256"] = serviceauth.token_digest(token)
+        token_path = db.token_dir / f"{target['client_id']}.token"
+        fd = os.open(token_path.with_suffix(".tmp"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(token + "\n")
+        os.replace(token_path.with_suffix(".tmp"), token_path)
+        return str(token_path)
+
+    if args.client_action == "list":
+        out({"clients": [{k: v for k, v in c.items() if k != "token_sha256"} for c in clients]})
+        return EXIT_OK
+    if args.client_action == "add":
+        if entry is not None:
+            return fail(EXIT_REFUSED, error="client_exists")
+        entry = {"client_id": args.id, "capabilities": sorted(set(args.capability)),
+                 "peer_uids": sorted(set(args.peer_uid or [os.geteuid()])), "status": "active",
+                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if args.application:
+            entry["application"] = args.application
+        if args.expires_in is not None:
+            entry["expires_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + args.expires_in))
+        _private_dir(db.token_dir)
+        token_path = issue(entry)
+        clients.append(entry)
+    elif entry is None:
+        return fail(EXIT_REFUSED, error="no_such_client")
+    elif args.client_action == "rotate":
+        token_path = issue(entry)
+    else:
+        entry["status"] = "disabled" if args.client_action == "disable" else "active"
+        token_path = None
+    try:
+        serviceauth.parse_registry(document, environment=db.config["environment"], data_uid=db.config["data_uid"])
+    except ValueError as exc:
+        return fail(EXIT_REFUSED, error="invalid_client", detail=str(exc))
+    _write_private_json(path, document)
+    result = {"client_id": entry["client_id"], "status": entry["status"]}
+    if token_path:
+        result["token_file"] = token_path
+    out(result)
+    return EXIT_OK
+
+
+def cmd_principal(args, config, env) -> int:
+    db = Db(config, env)
+    path = db.api_config / "principals.json"
+    document = _read_json(path)
+    principals = validate_registry(document)
+    if args.principal_action == "list":
+        out(document)
+        return EXIT_OK
+    if not re.fullmatch(r"[0-9a-f]{32}", args.pid or ""):
+        return fail(EXIT_REFUSED, error="principal_id must be 32 lowercase hex")
+    if args.principal_action == "remove":
+        principals.pop(args.pid, None)
+    else:
+        record = principals.get(args.pid, {"status": "active", "applications": {}})
+        record["status"] = args.status
+        if args.app is not None:
+            record["applications"] = {app: ["user"] for app in args.app}
+        principals[args.pid] = record
+    validate_registry(document)
+    _write_private_json(path, document)
+    out({"principal_id": args.pid, "record": principals.get(args.pid), "source": "synthetic"})
+    return EXIT_OK
+
+
+def cmd_authz(args, config, env) -> int:
+    db = Db(config, env)
+    r = subprocess.run(["docker", "exec", db.api_container, "python", "-m", "research_storage.reconcile"],
+                       text=True, capture_output=True)
+    sys.stdout.write(r.stdout)
+    return r.returncode
 
 
 # -------------------------------------------------------------------- main ---
@@ -344,6 +590,39 @@ def main(argv=None) -> int:
                                       "destroy"])
     p.add_argument("--yes", action="store_true")
     p.set_defaults(fn=cmd_db)
+    p = sub.add_parser("api")
+    api_sub = p.add_subparsers(dest="action", required=True)
+    for name in ("init", "build", "up", "down", "status", "logs", "health", "measure", "socket"):
+        api_sub.add_parser(name).set_defaults(fn=cmd_api)
+    c = api_sub.add_parser("client")
+    client_sub = c.add_subparsers(dest="client_action", required=True)
+    add = client_sub.add_parser("add")
+    add.add_argument("id")
+    add.add_argument("--application")
+    add.add_argument("--capability", action="append", default=[],
+                     choices=sorted(serviceauth.CAPABILITIES))
+    add.add_argument("--peer-uid", type=int, action="append")
+    add.add_argument("--expires-in", type=int)
+    add.set_defaults(fn=cmd_api_client)
+    for name in ("rotate", "disable", "enable"):
+        q = client_sub.add_parser(name)
+        q.add_argument("id")
+        q.set_defaults(fn=cmd_api_client)
+    client_sub.add_parser("list").set_defaults(fn=cmd_api_client, id=None)
+    p = sub.add_parser("principal")
+    principal_sub = p.add_subparsers(dest="principal_action", required=True)
+    q = principal_sub.add_parser("set")
+    q.add_argument("pid")
+    q.add_argument("--status", choices=["active", "disabled"], required=True)
+    q.add_argument("--app", action="append")
+    q.set_defaults(fn=cmd_principal)
+    q = principal_sub.add_parser("remove")
+    q.add_argument("pid")
+    q.set_defaults(fn=cmd_principal)
+    principal_sub.add_parser("list").set_defaults(fn=cmd_principal, pid=None)
+    p = sub.add_parser("authz")
+    p.add_argument("action", choices=["reconcile"])
+    p.set_defaults(fn=cmd_authz)
     args = parser.parse_args(argv)
     if args.command == "new-storage-id":
         print(uuid.uuid4())

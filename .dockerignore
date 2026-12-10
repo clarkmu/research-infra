@@ -1,0 +1,8 @@
+# Only what storage/api.Dockerfile copies is sent to the builder (no reports, secrets or state).
+*
+!contracts/
+!scripts/validate_contracts.py
+!storage/requirements-api.lock
+!storage/mongodb/collections.json
+!storage/research_storage/
+**/__pycache__

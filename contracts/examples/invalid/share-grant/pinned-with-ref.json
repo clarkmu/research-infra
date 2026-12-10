@@ -1,0 +1,27 @@
+{
+  "why": "pinned_path and ref bindings are exclusive (RI-3c migrates explicitly)",
+  "instance": {
+    "share_id": "s_d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6",
+    "kind": "folder",
+    "identity_binding": "pinned_path",
+    "target": {
+      "space_id": "personal:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "path": {
+        "raw": "c2hhcmVk",
+        "text": "shared"
+      },
+      "identity": {
+        "fsid": "803:2",
+        "handle_type": 1,
+        "handle": "AgAAAAEAAAA",
+        "inode": 2
+      }
+    },
+    "owner_principal_id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "recipient_principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "access": "read",
+    "state": "active",
+    "created_at": "2026-12-10T12:00:00.000Z",
+    "ref_id": "f_e5e5e5e5e5e5e5e5e5e5"
+  }
+}

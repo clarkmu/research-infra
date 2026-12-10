@@ -4,7 +4,7 @@ Every failure that leaves the engine is a ``StorageError`` with:
 
 * ``code``: the specific outcome (``not_found``, ``already_exists`` ...), stable for programs;
 * ``category``: one of the nine classes the applications must handle (``CATEGORIES``);
-* ``status``: the HTTP status the future API (RI-3b) returns;
+* ``status``: the HTTP status the API returns (``storage/research_storage/httpapi.py``, RI-3b);
 * ``retryable``: whether the same request may succeed later without anyone acting;
 * ``message``: a short sentence safe to show a user;
 * ``reason``: an internal reason code for operators and logs (never a path, a credential,
@@ -59,6 +59,21 @@ CODES: dict[str, tuple[str, str | None, int | None]] = {
     "into_itself": ("invalid_path", "A folder cannot be placed inside itself.", None),
     "insufficient_storage": ("operation_failed", "There is not enough storage space.", 507),
     "operation_failed": ("operation_failed", None, None),
+    # RI-3b: service authentication, delegation and authorization metadata. Same nine
+    # categories; statuses 401/413 where HTTP requires them.
+    "unauthenticated": ("access_denied", "The calling service is not authenticated.", 401),
+    "credentials_expired": ("access_denied", "The calling service's credentials have expired.", 401),
+    "client_not_permitted": ("access_denied", "The calling service may not perform this operation.", None),
+    "principal_not_active": ("access_denied", "This account is not active.", None),
+    "application_not_permitted": ("access_denied", "This account may not use research storage from this application.",
+                                  None),
+    "recipient_not_eligible": ("access_denied", "That account cannot be given access.", None),
+    "principal_status_unavailable": ("storage_unavailable",
+                                     "Account status cannot be verified right now. Try again shortly.", None),
+    "metadata_unavailable": ("storage_unavailable", None, None),
+    "last_owner": ("conflict", "A project needs at least one owner.", None),
+    "invalid_request": ("invalid_path", "The request is not valid.", None),
+    "payload_too_large": ("operation_failed", "The upload is larger than allowed.", 413),
 }
 
 # Errors that indicate the storage itself (not the requested object) failed. From Spark

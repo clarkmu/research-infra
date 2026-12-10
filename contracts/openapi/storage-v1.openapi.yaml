@@ -1,71 +1,115 @@
 openapi: 3.1.0
 info:
   title: research-storage internal API
-  version: 0.1.0-draft
+  version: 0.2.0
   description: |
-    PROPOSED contract (milestone RI-0). Not implemented.
+    Internal API of the research storage service. Operations without x-milestone are
+    IMPLEMENTED (RI-3b, storage/research_storage/httpapi.py); operations marked
+    x-milestone are PROPOSED for that milestone and not served yet (404).
 
-    Internal API of the research storage service. It is served only on a Unix socket
-    (no TCP listener). Callers are trusted applications (Spark Chat, JupyterHub) and
-    the host mount service. They authenticate with a per-client bearer token, and the
-    service checks the socket peer's credentials (SO_PEERCRED) as a second factor.
+    **Transport.** HTTP/1.1 on a Unix socket only (no TCP listener): development path
+    $RI_STATE_ROOT/storage/api/run/api.sock (directory 0700, socket 0600), /run/ri-storage/api.sock
+    inside the service container. The socket's peer credentials (SO_PEERCRED, read by the
+    server from the kernel, never from a header) must belong to a uid registered for some
+    client, or the connection is closed before any request is read.
 
-    **Acting principal.** User-facing operations carry the principal that the calling
-    application has already authenticated through OIDC, in X-Research-Principal. Only a
-    client whose token holds the act_for_principals capability may assert it (trusted
-    subsystem, decision D-05). Every request is authorized at the moment of use against
-    current records. Nothing is cached except the principal-status mirror, whose age is
-    bounded.
+    **Service authentication.** Every route except health and readiness requires a bearer
+    token (`ri_` + 43 base64url characters). The service stores only its SHA-256; the
+    token maps to one client id, an optional application, capabilities, an expiry and the
+    peer uids it may be presented from. A valid token from another uid is refused (401).
 
-    **Errors.** Anything the acting principal may not see is reported as 404 not_found,
-    never as 403. A write to a location the principal may only read is 403 read_only.
+    **Acting principal (delegation).** Routes with the Principal parameter act for the
+    research principal named in X-Research-Principal; only clients with the
+    act_for_principals capability may send it, and only on those routes (elsewhere: 400).
+    The principal must be active in the principal-status source and hold the `user` role
+    for the calling client's application (403 principal_not_active /
+    application_not_permitted). Every request is authorized at the moment of use against
+    current records (decision point `access(principal, space, path, action)`); only the
+    principal-status mirror is cached, with a bounded age (default 60 s). No other
+    X-Research-* header, role claim, owner field or path knowledge is accepted.
 
-    Paths are fs_path objects (raw bytes, base64url), so non-UTF-8 names round-trip.
+    **Errors.** Bodies follow common.schema.json#/$defs/error (stable `code`, `category`,
+    user `message`, `retryable`; never host paths). Anything the acting principal may not
+    see, whether it exists or not, is 404 not_found ("File not available. Access may have
+    been revoked."). A write to a location the principal may only read is 403
+    read_only_space. Unknown fields, query parameters or malformed values are 400
+    invalid_request. Storage or metadata unavailability is 503 and retryable by the
+    caller with backoff; the service itself never retries indefinitely.
+
+    Every response carries X-Request-Id (a caller-supplied X-Request-Id of 8–64
+    [A-Za-z0-9._-] characters is echoed, otherwise generated), Cache-Control: no-store and
+    Server-Timing (total, principal status, authorization).
+
+    Paths are fs_path objects (raw bytes, base64url without padding; `text` is advisory),
+    so non-UTF-8 names round-trip. Query `path` parameters are the raw base64url string.
 servers:
-  - url: http://localhost/
-    description: Unix socket /run/research-infra/storage/api.sock (host is ignored)
+  - url: http://storage/
+    description: Unix socket (the host part is ignored)
 security:
   - serviceToken: []
 tags:
   - name: health
   - name: spaces
   - name: files
-  - name: refs
   - name: projects
   - name: shares
+  - name: principals
+  - name: events
+  - name: refs
   - name: trash
   - name: generated
   - name: mounts
-  - name: events
 paths:
   /v1/health:
     get:
       tags: [health]
       operationId: getHealth
+      summary: Health of the service's dependencies (storage root, database, deployment binding, outbox, principal-status source)
       security: []
       responses:
-        '200': {description: Service health, content: {application/json: {schema: {$ref: '../schemas/health.schema.json'}}}}
+        '200': {description: Service health (status ok, degraded or unavailable), content: {application/json: {schema: {$ref: '../schemas/health.schema.json'}}}}
+  /v1/ready:
+    get:
+      tags: [health]
+      operationId: getReadiness
+      summary: 200 when requests can be served; 503 otherwise (used by the container health check)
+      security: []
+      responses:
+        '200': {description: Ready, content: {application/json: {schema: {$ref: '../schemas/health.schema.json'}}}}
+        '503': {description: Not ready, content: {application/json: {schema: {$ref: '../schemas/health.schema.json'}}}}
   /v1/spaces:
     get:
       tags: [spaces]
       operationId: listSpaces
-      summary: Spaces the acting principal can use now (Personal, Generated, current projects)
+      summary: Spaces the acting principal can use now (Personal, Home, Generated, current projects)
+      description: Spaces reached only through a share are not listed here; see GET /v1/shares?role=recipient.
       parameters: [{$ref: '#/components/parameters/Principal'}]
       responses:
         '200':
           description: Spaces
-          content: {application/json: {schema: {type: object, required: [spaces], properties: {spaces: {type: array, items: {$ref: '../schemas/space.schema.json'}}}}}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/SpaceList'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/spaces/provision:
+    post:
+      tags: [spaces]
+      operationId: provisionSpaces
+      summary: Create (idempotently) the acting principal's Personal, Home and Generated spaces and bind their records to the directories' physical identity
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      responses:
+        '200':
+          description: The principal's spaces
+          content: {application/json: {schema: {$ref: '#/components/schemas/SpaceList'}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/spaces/{space_id}/entries:
     get:
       tags: [files]
       operationId: listDirectory
-      summary: List one directory from the NAS (the NAS is authoritative for the tree)
-      description: Unsupported objects (symlinks, special files, multiply-linked files, unreadable entries) are reported per item with a reason. They never fail the whole listing (spike S5, S6, S7).
+      summary: List one directory from the storage root (the filesystem is authoritative for the tree)
+      description: Unsupported objects (symlinks, special files, multiply-linked files, unreadable entries) are reported per item with a reason. They never fail the whole listing (spike S5, S6, S7). Listings are not cached; a listing taken before an authorization change is stale and must be refreshed by the caller.
       parameters:
         - {$ref: '#/components/parameters/Principal'}
         - {$ref: '#/components/parameters/SpaceId'}
-        - {name: path, in: query, required: false, description: 'base64url raw path; empty = root', schema: {$ref: '../schemas/common.schema.json#/$defs/base64url'}}
+        - {$ref: '#/components/parameters/PathOptional'}
       responses:
         '200':
           description: Entries
@@ -73,8 +117,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [path, entries]
+                required: [space_id, path, entries]
+                additionalProperties: false
                 properties:
+                  space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}
                   path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
                   entries:
                     type: array
@@ -88,16 +134,83 @@ paths:
                         unsupported_reason: {enum: [symlink, special_file, multiply_linked, unreadable, mount_crossing, reserved_name]}
                         snapshot: {$ref: '../schemas/common.schema.json#/$defs/stat_snapshot'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/spaces/{space_id}/metadata:
+    get:
+      tags: [files]
+      operationId: getMetadata
+      summary: Attributes, effective access level and physical identity of one item
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {$ref: '#/components/parameters/SpaceId'}
+        - {$ref: '#/components/parameters/PathOptional'}
+      responses:
+        '200':
+          description: Item metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [space_id, path, name, kind, supported, access, snapshot]
+                properties:
+                  space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}
+                  path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                  name: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                  kind: {enum: [file, directory, symlink, special, unknown]}
+                  supported: {type: boolean}
+                  unsupported_reason: {enum: [symlink, special_file, multiply_linked, unreadable, mount_crossing, reserved_name]}
+                  access: {enum: [read, write], description: The acting principal's effective level on this item now}
+                  size: {type: integer, minimum: 0}
+                  snapshot: {$ref: '../schemas/common.schema.json#/$defs/stat_snapshot'}
+                  physical_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/spaces/{space_id}/content:
+    get:
+      tags: [files]
+      operationId: readContent
+      summary: Stream a file's bytes
+      description: |
+        Authorized once, when the request starts; the bytes come from the descriptor that
+        was authorized (and, for shares, identity-checked). A stream already open is not
+        interrupted by a later revocation; the next request is denied (native handle
+        invalidation is RI-5). Content-Length is the size at open; a shorter body means
+        the stream was aborted (torn read or storage failure).
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {$ref: '#/components/parameters/SpaceId'}
+        - {$ref: '#/components/parameters/PathRequired'}
+      responses:
+        '200': {description: Bytes, content: {application/octet-stream: {schema: {type: string, contentMediaType: application/octet-stream}}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [files]
+      operationId: createFile
+      summary: Create a new file from the request body (never replaces an existing item)
+      description: Written to infrastructure staging and published without replacement (RI-3a). The body limit is RI_STORAGE_API_MAX_PUT_BYTES (default 64 MiB; larger uploads are RI-3d's resumable uploads); 413 payload_too_large above it, and nothing is left behind.
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {$ref: '#/components/parameters/SpaceId'}
+        - {$ref: '#/components/parameters/PathRequired'}
+      requestBody:
+        required: true
+        content: {application/octet-stream: {schema: {type: string, contentMediaType: application/octet-stream}}}
+      responses:
+        '201':
+          description: Created
+          content: {application/json: {schema: {type: object, required: [op, space_id, path, bytes_written], properties: {op: {const: create}, space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, bytes_written: {type: integer, minimum: 0}}}}}
+        default: {$ref: '#/components/responses/Error'}
   /v1/spaces/{space_id}/operations:
     post:
       tags: [files]
       operationId: fileOperation
       summary: Mutating file operation (create folder, rename, move, copy)
       description: |
-        Renames and moves never replace an existing target. Files use link() + unlink(),
-        because NFSv3 lacks RENAME_NOREPLACE (spike C1, C2). Directories use a lock-file
-        protocol. Copies use a torn-read check (spike C4). A failed folder copy removes its
-        staging directory (spike S6c). On conflict the result is 409 concurrent_change.
+        Source and destination are authorized independently: rename and move need write
+        access to the source (and its parent), copy needs read access to the source;
+        both need write access to the destination. Copy from a read-only location (a
+        share, Generated Results, an archived project) into a writable space is allowed;
+        neither copy nor move ever carries a share or membership with the data.
+        Renames and moves never replace an existing target (RI-3a, D-55). Copies use a
+        torn-read check (spike C4). On conflict the result is 409.
       parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/SpaceId'}]
       requestBody:
         required: true
@@ -106,20 +219,161 @@ paths:
             schema:
               type: object
               required: [op, path]
+              additionalProperties: false
               properties:
                 op: {enum: [mkdir, rename, move, copy]}
                 path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                parents: {type: boolean, description: mkdir only}
                 target_space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}
                 target_path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
                 expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}
       responses:
-        '200': {description: Done}
+        '200':
+          description: Done
+          content: {application/json: {schema: {type: object, required: [op, space_id, path], properties: {op: {enum: [mkdir, rename, move, copy]}, space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}}}}}
         '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects:
+    get:
+      tags: [projects]
+      operationId: listProjects
+      summary: Projects the acting principal is a member of
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      responses:
+        '200': {description: Projects, content: {application/json: {schema: {type: object, required: [projects], properties: {projects: {type: array, items: {$ref: '../schemas/project.schema.json'}}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [projects]
+      operationId: createProject
+      summary: Create a project; the acting principal becomes its first owner
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {name: Idempotency-Key, in: header, required: false, description: 'Retries with the same key (per principal) return the same project (200)', schema: {type: string, pattern: '^[A-Za-z0-9._:-]{8,128}$'}}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], additionalProperties: false, properties: {name: {type: string, minLength: 1, maxLength: 120}, description: {type: string, maxLength: 2000}}}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        '200': {description: Already created with this Idempotency-Key, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{project_id}:
+    get:
+      tags: [projects]
+      operationId: getProject
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
+      responses:
+        '200': {description: Project (members only; others get 404), content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{project_id}/members:
+    put:
+      tags: [projects]
+      operationId: setMembers
+      summary: Add, change or remove members (owners only). Increments grants_version and emits one event per change.
+      description: Atomic per request (one document). With expected_grants_version the change applies only to that version (409 concurrent_change otherwise). New members must be eligible (active, with the user role for the calling application). The last owner cannot be removed or demoted (409 last_owner). An unchanged request is a no-op.
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [changes], additionalProperties: false, properties: {expected_grants_version: {type: integer, minimum: 1}, changes: {type: array, maxItems: 100, items: {type: object, required: [principal_id, role], additionalProperties: false, properties: {principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}, role: {enum: [owner, member, removed]}}}}}}}}
+      responses:
+        '200': {description: Updated project, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{project_id}/archive:
+    post:
+      tags: [projects]
+      operationId: archiveProject
+      summary: Make the project read-only for everyone (owners only)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
+      responses:
+        '200': {description: Archived, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{project_id}/unarchive:
+    post:
+      tags: [projects]
+      operationId: unarchiveProject
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
+      responses:
+        '200': {description: Active again, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/shares:
+    get:
+      tags: [shares]
+      operationId: listShares
+      summary: Active and suspended grants the acting principal made (role=owner) or active grants it received (role=recipient, default)
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {name: role, in: query, required: false, schema: {enum: [owner, recipient]}}
+      responses:
+        '200': {description: Shares, content: {application/json: {schema: {type: object, required: [shares], properties: {shares: {type: array, items: {$ref: '../schemas/share-grant.schema.json'}}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [shares]
+      operationId: createShare
+      summary: Grant one principal read-only access to a file or folder in the acting principal's Personal space
+      description: |
+        RI-3b creates identity-pinned grants (identity_binding pinned_path): bound to the
+        path AND the object's kernel handle when shared. A renamed or moved object becomes
+        unavailable to the recipient (never followed); a replaced object suspends the grant.
+        Enabled only where RI_STORAGE_API_SHARING=identity-pinned (development and
+        acceptance; refused in production until RI-3c's stable references, which will add
+        a ref_id form of this request). An identical active grant is returned (200).
+        No public links, anonymous, email- or affiliation-based sharing exist.
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [space_id, path, recipient_principal_id]
+              additionalProperties: false
+              properties:
+                space_id: {type: string, pattern: '^personal:[0-9a-f]{32}$'}
+                path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
+                recipient_principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}
+                expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
+        '200': {description: The identical active grant already exists, content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/shares/{share_id}:
+    get:
+      tags: [shares]
+      operationId: getShare
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ShareId'}]
+      responses:
+        '200': {description: The grant (owner; or recipient while active), content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [shares]
+      operationId: revokeShare
+      summary: Revoke (owner only; idempotent). Effective for the next request.
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ShareId'}]
+      responses:
+        '200': {description: Revoked, content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/principals/{principal_id}/status/invalidate:
+    post:
+      tags: [principals]
+      operationId: invalidatePrincipalStatus
+      summary: Drop the mirrored status so the next request re-reads the source (admin capability)
+      parameters: [{name: principal_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}]
+      responses:
+        '200': {description: Invalidated, content: {application/json: {schema: {type: object, required: [principal_id, invalidated], properties: {principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}, invalidated: {type: boolean}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/events:
+    get:
+      tags: [events]
+      operationId: pollEvents
+      summary: Authorization-change events in commit order (read_events capability); at-least-once, deduplicate by event_id, resume from cursor
+      parameters:
+        - {name: after, in: query, required: false, description: 'Cursor from a previous response; absent = from the beginning', schema: {type: string, pattern: '^[0-9]{1,18}$'}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        '200': {description: Events, content: {application/json: {schema: {type: object, required: [events, cursor], properties: {events: {type: array, items: {$ref: '../schemas/event.schema.json'}}, cursor: {type: string}}}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/refs:
     post:
       tags: [refs]
       operationId: createRef
+      x-milestone: RI-3c
       summary: Create (or return) the stable reference for an object, capturing its physical identity
       parameters: [{$ref: '#/components/parameters/Principal'}]
       requestBody:
@@ -132,6 +386,7 @@ paths:
     get:
       tags: [refs]
       operationId: resolveRef
+      x-milestone: RI-3c
       summary: Authorize and resolve a reference now (deny on identity mismatch)
       parameters: [{$ref: '#/components/parameters/Principal'}, {name: ref_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}}]
       responses:
@@ -142,61 +397,17 @@ paths:
     get:
       tags: [refs]
       operationId: readRefContent
+      x-milestone: RI-3c
       summary: Stream authorized bytes, with identity and torn-read verification (used for sandbox staging)
       parameters: [{$ref: '#/components/parameters/Principal'}, {name: ref_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}}]
       responses:
         '200': {description: Bytes, content: {application/octet-stream: {schema: {type: string, contentMediaType: application/octet-stream}}}}
         default: {$ref: '#/components/responses/Error'}
-  /v1/projects:
-    post:
-      tags: [projects]
-      operationId: createProject
-      parameters: [{$ref: '#/components/parameters/Principal'}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}, description: {type: string}}}}}}
-      responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/projects/{project_id}/members:
-    put:
-      tags: [projects]
-      operationId: setMembers
-      summary: Add, change or remove members (owners only). Increments grants_version and emits events.
-      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
-      requestBody:
-        required: true
-        content: {application/json: {schema: {type: object, required: [changes], properties: {changes: {type: array, items: {type: object, required: [principal_id, role], properties: {principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}, role: {enum: [owner, member, removed]}}}}}}}}
-      responses:
-        '200': {description: Updated project, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/projects/{project_id}/archive:
-    post:
-      tags: [projects]
-      operationId: archiveProject
-      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
-      responses:
-        '200': {description: Archived, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/shares:
-    post:
-      tags: [shares]
-      operationId: createShare
-      parameters: [{$ref: '#/components/parameters/Principal'}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [ref_id, recipient_principal_id], properties: {ref_id: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}, recipient_principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}}}}}
-      responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/shares/{share_id}:
-    delete:
-      tags: [shares]
-      operationId: revokeShare
-      parameters: [{$ref: '#/components/parameters/Principal'}, {name: share_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/share_id'}}]
-      responses:
-        '200': {description: Revoked, content: {application/json: {schema: {$ref: '../schemas/share-grant.schema.json'}}}}
-        default: {$ref: '#/components/responses/Error'}
   /v1/trash:
     post:
       tags: [trash]
       operationId: trashItem
+      x-milestone: RI-3d
       summary: Move an item to the centralized recoverable trash (Spark Chat delete; JupyterLab delete integration)
       parameters: [{$ref: '#/components/parameters/Principal'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [space_id, path], properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}}}}}}
@@ -206,6 +417,7 @@ paths:
     get:
       tags: [trash]
       operationId: listTrash
+      x-milestone: RI-3d
       parameters: [{$ref: '#/components/parameters/Principal'}, {name: space_id, in: query, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/space_id'}}]
       responses:
         '200': {description: Entries, content: {application/json: {schema: {type: object, required: [entries], properties: {entries: {type: array, items: {$ref: '../schemas/trash-entry.schema.json'}}}}}}}
@@ -214,6 +426,7 @@ paths:
     post:
       tags: [trash]
       operationId: restoreTrash
+      x-milestone: RI-3d
       parameters: [{$ref: '#/components/parameters/Principal'}, {name: trash_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/trash_id'}}]
       responses:
         '200': {description: Restored (never over an existing name), content: {application/json: {schema: {$ref: '../schemas/trash-entry.schema.json'}}}}
@@ -222,7 +435,8 @@ paths:
     post:
       tags: [generated]
       operationId: storeGeneratedArtifact
-      summary: Store a computation's outputs once in the owner's generated space, with a provenance manifest
+      x-milestone: RI-3d
+      summary: Store a computation's outputs once in the owner's generated space, with a provenance manifest (publish_generated capability)
       parameters: [{$ref: '#/components/parameters/Principal'}]
       requestBody:
         required: true
@@ -234,45 +448,61 @@ paths:
     get:
       tags: [mounts]
       operationId: getMountPlan
+      x-milestone: RI-4
       summary: Desired mount state (derived authorization decision) for one principal
-      description: Only clients with the read_mount_plans capability (the host mount service) may call this. The response is computed fresh. The caller must not use it after valid_until.
+      description: Only clients with the read_mount_plans capability (the host mount service) may call this. The response is computed fresh from the same decision point as every other route. The caller must not use it after valid_until.
       parameters: [{name: principal_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}]
       responses:
         '200': {description: Plan, content: {application/json: {schema: {$ref: '../schemas/mount-plan.schema.json'}}}}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/events:
-    get:
-      tags: [events]
-      operationId: pollEvents
-      summary: Outbox read for consumers that poll (at-least-once; acknowledge by cursor)
-      parameters: [{name: after, in: query, required: false, schema: {type: string}}]
-      responses:
-        '200': {description: Events, content: {application/json: {schema: {type: object, required: [events, cursor], properties: {events: {type: array, items: {$ref: '../schemas/event.schema.json'}}, cursor: {type: string}}}}}}
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     serviceToken:
       type: http
       scheme: bearer
-      description: Per-client static token from a 0600 env file, compared in constant time; the token maps to a client id and capabilities. The socket peer uid must also match the client's configured uid.
+      description: Per-client token (`ri_` + 43 base64url characters) issued by `ri-storage api client add|rotate` into a 0600 file; the service keeps only its SHA-256 (clients.json, 0600) and compares in constant time. Valid only from the client's registered peer uids (SO_PEERCRED), before its expiry and while the client is active. Rotation and disabling take effect without a restart.
+  schemas:
+    SpaceList:
+      type: object
+      required: [spaces]
+      properties:
+        spaces: {type: array, items: {$ref: '../schemas/space.schema.json'}}
   parameters:
     Principal:
       name: X-Research-Principal
       in: header
       required: true
-      description: Acting principal, authenticated by the calling application.
+      description: Acting principal, authenticated by the calling application (act_for_principals capability). Never accepted on other routes.
       schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}
     SpaceId:
       name: space_id
       in: path
       required: true
+      description: 'personal:, home:, generated: or project: spaces only; reserved locations (trash, staging, uploads, views, the root marker) are not addressable.'
       schema: {$ref: '../schemas/common.schema.json#/$defs/space_id'}
     ProjectId:
       name: project_id
       in: path
       required: true
       schema: {$ref: '../schemas/common.schema.json#/$defs/project_id'}
+    ShareId:
+      name: share_id
+      in: path
+      required: true
+      schema: {$ref: '../schemas/common.schema.json#/$defs/share_id'}
+    PathOptional:
+      name: path
+      in: query
+      required: false
+      description: 'base64url raw path relative to the space (no padding); absent = the space root'
+      schema: {$ref: '../schemas/common.schema.json#/$defs/base64url'}
+    PathRequired:
+      name: path
+      in: query
+      required: true
+      description: base64url raw path relative to the space (no padding)
+      schema: {$ref: '../schemas/common.schema.json#/$defs/base64url'}
   responses:
     Error:
-      description: Error
+      description: Error (401 unauthenticated/credentials_expired; 400 invalid_request/invalid_path; 403 access_denied/read_only_space/principal_not_active; 404 not_found; 409 conflict; 413; 503 unavailable)
       content: {application/json: {schema: {$ref: '../schemas/common.schema.json#/$defs/error'}}}

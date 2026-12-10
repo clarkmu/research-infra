@@ -23,7 +23,7 @@ infrastructure-owned and have no ``Space``, so no relative path can name them.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import safefs as fs
 
@@ -59,13 +59,27 @@ def reserved(name: bytes) -> bool:
 
 @dataclass(frozen=True)
 class Space:
+    """A space, optionally narrowed for one authorized operation (RI-3b).
+
+    ``binding``: the space directory's recorded handle (``spaces`` record); when set, the
+    operation fails closed (``space_identity_changed``) if the directory was replaced.
+    ``scope``: components beneath the space directory that become the operation's base
+    (a shared folder, or a shared file's parent); ``scope_pin``: the handle the scope
+    directory must have. Paths given to an operation are relative to the scope. These
+    fields are not part of equality: a narrowed space is still the same space."""
     kind: str
     owner: str  # principal_id, or project_id for kind 'project'
+    binding: fs.Pin | None = field(default=None, compare=False)
+    scope: tuple[bytes, ...] = field(default=(), compare=False)
+    scope_pin: fs.Pin | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if self.kind not in KINDS:
             raise LayoutError("unknown space kind")
         check_id(self.owner)
+        object.__setattr__(self, "scope", tuple(fs.validate_component(p) for p in self.scope))
+        if self.scope_pin is not None and not self.scope:
+            raise LayoutError("scope_pin needs a scope")
 
     @classmethod
     def parse(cls, space_id: str) -> "Space":
@@ -148,14 +162,51 @@ def provision_project(anchor: fs.Anchor, project_id: str, *, uid: int, gid: int)
 
 
 def space_base(anchor: fs.Anchor, space: Space, *, uid: int, gid: int) -> fs.Node:
-    """The space's top directory, validated as provisioned (never created implicitly)."""
+    """The space's top directory, validated as provisioned (never created implicitly);
+    with a ``binding``, proven to be the recorded directory; with a ``scope``, the scope
+    directory beneath it (walked without following anything, and compared with
+    ``scope_pin`` on the very descriptor the operation continues from)."""
     node = fs.walk(anchor, space.components)
     try:
         fs.validate_owned_directory(node.info, uid=uid, gid=gid)
+        if space.binding is not None:
+            fs.check_pin(node.fd, space.binding, "space_identity_changed")
+        if not space.scope:
+            return node
+        scoped = fs.walk(anchor, space.scope, start=node)
     except BaseException:
         node.close()
         raise
-    return node
+    node.close()
+    try:
+        if scoped.kind != fs.DIRECTORY:
+            raise fs.FsError("not_directory" if scoped.kind == fs.FILE else (scoped.info.detail or "unsupported_type"))
+        if space.scope_pin is not None:
+            fs.check_pin(scoped.fd, space.scope_pin)
+    except BaseException:
+        scoped.close()
+        raise
+    return scoped
+
+
+def physical_identity(anchor: fs.Anchor, node: fs.Node) -> dict:
+    """The contract's physical_identity of a verified object (handle authoritative)."""
+    from . import mounts
+    from .rootcheck import b64
+    kind, raw = fs.object_handle(node.fd)
+    return {"fsid": mounts.fsid(node.fd), "handle_type": kind, "handle": b64(raw), "inode": node.info.st.st_ino}
+
+
+def pin_of(identity: dict) -> fs.Pin:
+    """Pin from a contract physical_identity (base64url handle)."""
+    import base64
+    handle = identity["handle"]
+    if not isinstance(handle, str) or not handle or not re.fullmatch(r"[A-Za-z0-9_-]+", handle):
+        raise LayoutError("invalid handle")
+    raw = base64.urlsafe_b64decode(handle + "=" * (-len(handle) % 4))
+    if type(identity.get("handle_type")) is not int or not raw:
+        raise LayoutError("invalid handle")
+    return fs.Pin(identity["handle_type"], raw)
 
 
 def staging_dir(anchor: fs.Anchor, *, uid: int, gid: int) -> fs.Node:

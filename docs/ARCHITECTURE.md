@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** proposed design (milestone RI-0), implemented progressively. Implemented: the identity service (RI-1) and the storage engine with root validation and its MongoDB instance (RI-3a, §5, §10). No API server, authorization or mount service exists yet.
+**Status:** proposed design (milestone RI-0), implemented progressively. Implemented: the identity service (RI-1); the storage engine with root validation and its MongoDB instance (RI-3a, §5, §10); the storage service's authorization model, metadata and Unix-socket API, development deployment only (RI-3b, §4, §11). No application is connected, and no mount service, stable reference, trash or upload lifecycle exists yet.
 
 **Sources:**
 - the architecture audit, `~/code/agent-reports/research-infra/architecture-audit-2026-12-08T212607.md` (cited here as "audit §n");
@@ -60,7 +60,7 @@ flowchart LR
 | Component | Directory | Runs as | Responsibilities | Explicitly not responsible for |
 |---|---|---|---|---|
 | **Identity service** | `identity/` | Keycloak and PostgreSQL containers (Compose); `research-admin` CLI on the host | Authentication (local, later UNC broker); principals and `principal_id`; identity links; application access (client roles); sessions, logout, brute-force protection; disable with revocation hooks | Storage authorization; application data; per-application configuration |
-| **Storage service** | `storage/` | One container as the research data UID, with `CAP_DAC_READ_SEARCH` only, holding the configured persistent root (NAS or local) and a Unix socket | Root validation (fail closed); provisioning of space directories; file operations through the API; stable references bound to physical identity; projects, membership, shares; the single authorization decision point; centralized trash; Generated Results storage and provenance; mount plans (derived); event outbox; principal-status mirror | The hierarchy or contents of files (the NAS owns these); mounting; stopping containers; authentication |
+| **Storage service** | `storage/` | One container as the research data UID holding the configured persistent root (NAS or local) and a Unix socket. RI-3b runs it with **no** capabilities (`cap_drop: ALL`); `CAP_DAC_READ_SEARCH` is added only if RI-3c needs `open_by_handle_at` | Root validation (fail closed); provisioning of space directories; file operations through the API; stable references bound to physical identity; projects, membership, shares; the single authorization decision point; centralized trash; Generated Results storage and provenance; mount plans (derived); event outbox; principal-status mirror | The hierarchy or contents of files (the NAS owns these); mounting; stopping containers; authentication |
 | **Host mount service** | `hostmount/` | Root systemd service in the host mount namespace (no network, Unix socket only) | Per-container view directories; attaching and detaching native mounts with flags applied atomically; source identity checks; verification of effective flags in container `mountinfo`; reconciliation of desired against observed state; holder scans; the bounded-staleness escalation | Any authorization decision; Docker lifecycle; container creation |
 | **Shared contracts** | `contracts/` | — | JSON Schemas, OpenAPI, examples; validated offline | Runtime code |
 | **Integration clients** | `clients/` | Vendored into applications at integration time | Single-file storage and hostmount clients; a Jupyter Server extension (symlink-safe ContentsManager guard, delete to the service trash, checkpoint relocation, friendly EROFS) | Becoming a shared runtime package |
@@ -96,7 +96,7 @@ No component holds a second copy of the hierarchy. No component treats a cached 
 |---|---|---|---|
 | Browser → application | HTTPS (future hostnames) | Application session after OIDC authorization code + PKCE | Application |
 | Application → Keycloak | OIDC (front channel and token endpoint) | Confidential client secret | Keycloak client roles; the application requires `<app>:user` |
-| Application → storage | HTTP over the Unix socket `/run/research-infra/storage/api.sock` | Per-client bearer token (0600 env file, constant-time compare) **and** `SO_PEERCRED` uid that matches the client's configured uid | The client token's capabilities (`act_for_principals`, `read_mount_plans`, `publish_generated`, `admin`). For user operations the **acting principal** is passed in `X-Research-Principal` (trusted subsystem, D-05), and the storage service authorizes that principal now. |
+| Application → storage | HTTP over the Unix socket (dev: `$RI_STATE_ROOT/storage/api/run/api.sock`, directory 0700, socket 0600; production path decided at RI-9) | Per-client bearer token (issued into a 0600 file; the service keeps only its SHA-256 and compares in constant time) **and** the kernel's `SO_PEERCRED` uid, which must be one of the client's registered uids (implemented RI-3b, §11.3) | The client token's capabilities (`act_for_principals`, `read_mount_plans`, `publish_generated`, `admin`). For user operations the **acting principal** is passed in `X-Research-Principal` (trusted subsystem, D-05), and the storage service authorizes that principal now. |
 | Storage → Keycloak | HTTPS or loopback admin REST | Service-account client with the `view-users` role only | Read-only principal status |
 | Keycloak / `research-admin` → storage | Unix socket | Token with `admin` capability | Disable hook: invalidates the mirror, emits `principal.disabled` |
 | Storage → hostmount | Unix socket `/run/research-infra/hostmount/api.sock` | Token plus peer uid | May only *poke* reconciliation, never send mounts |
@@ -319,3 +319,122 @@ Most codes carry a more specific message (for example `already_exists`: "An item
 - After such an error, refresh the stale listing instead of leaving the vanished item visible.
 - No indefinite spinners and no automatic retry loops: `retryable` errors may be retried by the user, or once automatically with a bound.
 - Never display host paths, credentials or metadata the user is not authorized to see.
+
+## 11. Authorization model (implemented in RI-3b)
+
+```mermaid
+flowchart LR
+  subgraph Caller["calling process (host or container)"]
+    C["application / tool<br/>token file 0600"]
+  end
+  subgraph API["ri-*-storage-api container (data uid, no capabilities, read-only rootfs)"]
+    P["PeerCredProtocol<br/>SO_PEERCRED: registered uid?"]
+    A["serviceauth<br/>token + peer uid + expiry → Caller"]
+    D["principals.StatusVerifier<br/>active? app role? mirror ≤ max_age → Actor"]
+    Z["authz.Policy.access(actor, space, path, action)<br/>owner · project · share sources → Grant or deny"]
+    E["engine_target + StorageEngine<br/>fd-based ops; space binding and share pin<br/>checked on the operation's descriptor"]
+    O["outbox relay"]
+  end
+  M[("research_storage<br/>spaces · projects · shares<br/>principal_status · outbox")]
+  S[("principal-status source<br/>RI-3b: synthetic registry<br/>RI-8: Keycloak")]
+  R[("persistent root")]
+  C -- "Unix socket, Bearer, X-Research-Principal" --> P --> A --> D --> Z --> E --> R
+  D <--> M
+  D -.-> S
+  Z --> M
+  O --> M
+```
+
+### 11.1 One decision point
+
+`research_storage.authz.Policy.access(actor, space_id, path, action)` decides every externally reachable operation, at the moment of use, from current records. Deny is the default; an operation runs only with the `Grant` an allowing decision returns, and the grant narrows what the engine may touch (`engine_target`). Inputs: the immutable `principal_id` (proved active first), the authenticated calling service, and `research_storage`. Never inputs: frontend visibility, ownership or role fields in a request, usernames, knowledge of an id or path, an earlier decision, or a role claim from the calling service (any `X-Research-*` header other than `X-Research-Principal` is refused).
+
+Grant sources, in rank order: **owner** (the principal's own `personal:`, `home:` and `generated:` spaces), **project** (membership), **share** (an active grant of an object in another principal's Personal). The source list is the extension point for future grant kinds (§12).
+
+### 11.2 Permission matrix
+
+Actions: list, metadata, read (read actions); create, mkdir, rename, move/copy destination, move source (write actions); share and revoke; project membership administration and archive.
+
+| Space | Who | list / metadata / read | create, rename, move source | copy source | as copy/move destination | share | revoke | members, archive |
+|---|---|---|---|---|---|---|---|---|
+| `personal:<pid>` | owner | yes | yes | yes | yes | yes (Personal objects only) | own grants | — |
+| `personal:<pid>` | share recipient | the shared file, or inside the shared folder only | `read_only_space` | yes (into a writable space) | `read_only_space` | `access_denied` (no re-share) | `access_denied` | — |
+| `personal:<pid>` | anyone else | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | — |
+| `home:<pid>` | owner | yes | yes | yes | yes | `access_denied` (never shareable) | — | — |
+| `home:<pid>` | anyone else | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | — | — |
+| `generated:<pid>` | owner | yes | `read_only_space` (written by infrastructure, RI-6) | yes | `read_only_space` | `access_denied` (publication is RI-6) | — | — |
+| `generated:<pid>` | anyone else | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | — | — |
+| `project:<id>` | Owner | yes | yes | yes | yes | `access_denied` (membership is the sharing model) | — | yes |
+| `project:<id>` | Member | yes | yes | yes | yes | `access_denied` | — | `access_denied` |
+| `project:<id>` archived | Owner, Member | yes | `read_only_space` | yes | `read_only_space` | `access_denied` | — | Owner: unarchive and membership |
+| `project:<id>` | non-member | `not_found` (also the project record and its listing) | `not_found` | `not_found` | `not_found` | — | — | `not_found` |
+| reserved: trash, staging, uploads, views, marker | everyone | not addressable (`invalid_request`); `.nfs*` and the marker name are `reserved_name` | | | | | | |
+
+- Source and destination of copy and move are authorized independently; move needs write on the source. Copy never carries a share or membership with the data (the destination's own grants apply).
+- Projects need at least one Owner (`last_owner`); new members must be eligible (active, with the application's `user` role). `expected_grants_version` gives optimistic concurrency.
+- No public links, anonymous, email- or affiliation-based sharing exist. Shares are read-only, to one principal, of one file or folder.
+
+### 11.3 Service authentication and delegation
+
+- **Transport:** HTTP/1.1 on a Unix socket only; no TCP port is published. The service creates its own socket (directory 0700, socket 0600; it refuses a directory it does not own or that others can enter).
+- **Peer credentials:** `server.PeerCredProtocol` reads `SO_PEERCRED` when a connection is accepted and closes it unless the uid is registered for some client (or is the service's own uid, which may only reach health and readiness without a token). Proved live with a deliberately world-writable acceptance socket: an unregistered uid is disconnected before any byte is read.
+- **Tokens:** `ri_` + 43 base64url characters, issued by `ri-storage api client add|rotate` into a 0600 file; `clients.json` (0600) stores only SHA-256, client id, application, capabilities (`act_for_principals`, `admin`, `read_events`, `read_mount_plans`, `publish_generated`), registered peer uids, status and expiry. Every entry is compared in constant time. A valid token presented from an unregistered uid is refused. The file is re-read when it changes (rotation and disabling need no restart); an unsafe or invalid file fails closed.
+- **Delegation:** `X-Research-Principal` is accepted only from clients with `act_for_principals`, only on delegated routes. Administrative and event routes refuse it.
+- **D-57 limit (development):** the dev data uid and the dev client uid are both 1000, so the peer check cannot tell a research process at that uid from a client; the token still can. Production refuses a client registered at the data uid.
+
+### 11.4 Principal status
+
+`principals.StatusVerifier` mirrors status into `principal_status` with `max_age` (default 60 s). A request needs a fresh mirror saying `active` with the `user` role for the calling application. Unknown, disabled or role-less principals are refused (`principal_not_active`, `application_not_permitted`). A stale mirror with the source unreadable fails closed (`principal_status_unavailable`). An `admin` client can invalidate one principal's mirror so the next request re-reads the source. A share owner who is no longer active grants nothing. Service authentication never substitutes for this check.
+
+RI-3b's source is **synthetic** (`kind: synthetic`, a 0600 JSON registry managed by `ri-storage principal set|remove`) and is development-only. RI-8 replaces it with the Keycloak source (`identity-service`) and the disable hook.
+
+### 11.5 Metadata and consistency (MongoDB 8.0 standalone, no transactions)
+
+Collections (validators and indexes in `storage/mongodb/collections.json`, applied by `ri-storage db configure`, verified by the service at startup; schema version 2):
+
+| Collection | Holds | Key indexes |
+|---|---|---|
+| `deployment` | the binding to `storage_id` and the schema version | — |
+| `spaces` | one immutable record per space: kind, owner or project, the space directory's physical identity | `_id` = space id |
+| `projects` | name, members and roles, `grants_version`, archive, pending events | `members.principal_id`; with an `Idempotency-Key` the `_id` is derived from (principal, key), so a retry cannot create a second project |
+| `shares` | owner, recipient, target path **and** identity, state, pending events | (recipient, space, state); (owner, state); one active grant per (target path, recipient), unique partial on `state: active` |
+| `principal_status` | the bounded status mirror | `_id` = principal id |
+| `outbox` | published events (`_id` = event id, `seq` unique) | `seq` |
+
+Each change is one single-document write (atomic in MongoDB): the new state **and** its events, embedded as `pending_events` in the same document. That write is the commit point; a relay then copies the events to `outbox` (idempotent, keyed by event id) and removes them from the document. A crash between the two leaves events pending, never lost or duplicated; the relay sweeps every 2 s and `ri-storage authz reconcile` runs it on demand and reports inconsistencies. Membership updates use compare-and-swap on `grants_version`. Project creation writes the space record before the project document (an orphan space record grants nothing and is reported). Writes use `w=1, j=true`. Duplicate requests are idempotent: provisioning, project creation with an `Idempotency-Key`, identical shares, repeated revocation. A replica set (for transactions or change streams) is not introduced; see the operator checkpoints.
+
+### 11.6 Sharing within the RI-3b identity limits
+
+RI-3c's stable references do not exist yet, so a path-based share could silently transfer to whatever later occupies the path. RI-3b therefore pins every grant (`identity_binding: pinned_path`) to the path **and** the object's kernel handle when shared, and checks the handle on the very descriptor the operation uses:
+
+- **renamed or moved** object: absent at the path, so `not_found` for the recipient; renaming it back restores access, since it is the same object;
+- **replaced** object (a new folder, or an editor saving through a new inode): `identity_mismatch` in the operation. The grant becomes `suspended` (`target_identity_mismatch`), the recipient gets `not_found`, and the owner must share again explicitly;
+- the same check closes the window between decision and operation (acceptance: hundreds of reads under concurrent replacement never returned the replacement's bytes).
+
+This is fail-closed, not durable sharing. It is enabled only with `RI_STORAGE_API_SHARING=identity-pinned`, which the service refuses in production. RI-3c adds `identity_binding: ref` grants (rename-following, by handle) alongside, and migrates explicitly. Spaces are bound the same way: a replaced space directory is `invalid_configuration`, never silently re-bound.
+
+### 11.7 Revocation and listings
+
+Every request is authorized anew, so revocation, membership removal, archive and principal disable take effect **for the next request**. They do not recall bytes already read, and they do not interrupt a stream or copy that was authorized and opened before the change; acceptance demonstrates both and claims no immediate interruption. Native file-handle invalidation and mount withdrawal are RI-5 (§7). Listings are never cached by the service. A listing a client took before an authorization change is stale: the next item request on it returns `not_found` with the standard message, and the frontend refreshes the listing (§10).
+
+### 11.8 Errors added in RI-3b
+
+All map onto the nine categories of §10: `unauthenticated` and `credentials_expired` (401); `client_not_permitted`, `principal_not_active`, `application_not_permitted`, `recipient_not_eligible` (403, `access_denied`); `principal_status_unavailable` and `metadata_unavailable` (503, retryable); `last_owner` (409); `invalid_request` (400); `payload_too_large` (413). A revoked or never-granted item is `not_found`, never `access_revoked`, so revocation discloses nothing (`access_revoked` stays reserved). Responses carry `X-Request-Id`, `Cache-Control: no-store` and `Server-Timing`; one JSON log line per request records the client, peer uid, principal, route, status and error code, never tokens or paths.
+
+### 11.9 Authorization-change events
+
+`project.member_added`, `project.member_removed`, `project.role_changed`, `project.archived`, `project.unarchived`, `share.created`, `share.revoked`, `share.suspended` (`contracts/schemas/event.schema.json`): stable `event_id`, `occurred_at`, actor, subject and `grants_version`. Polled through `GET /v1/events` (`read_events` capability) in commit order, at-least-once (consumers deduplicate by `event_id`), replayable from any cursor. No consumer exists in RI-3b. RI-4 uses them to trigger mount reconciliation, and the decision always comes from re-reading authority, never from the event.
+
+## 12. Future: administrator-defined custom directories (not implemented)
+
+Operator clarification (RI-3b). Spark Chat's filesystem organization (Personal, Shared, Projects, Generated Results) is the conceptual basis. JupyterLab will eventually expose the same spaces through native filesystem access. JupyterHub's own directory organization does not need to be preserved, but its data, environments, configuration, tiers and functionality do.
+
+Later, administrators will define **custom directories** (for example "Course 101 - Homework Assignments" or "Laboratory Reference Data"). Each is assigned to principals or groups, has a configurable display name, read-only or read-write access, and optionally application-specific visibility. They will use the same centralized authorization and mount architecture. RI-3b keeps this open without building it:
+
+- a custom directory is one more space kind (its own directory and an immutable space record bound to its physical identity) and one more grant source in `Policy._candidates`, ranked with the others;
+- assignment to groups needs a group membership source (a future collection, or Keycloak groups mirrored like principal status). Grants stay keyed by immutable ids, never by names;
+- display names are metadata on the space record, never part of the path or the identity;
+- application-specific visibility uses `Caller.application`, which every decision already receives;
+- read-only versus read-write is the grant `level` the matrix already uses, and the same rule makes mounts read-only (RI-4, RI-5).
+
+Administration, group management, UI and JupyterLab presentation are deferred (ROADMAP).

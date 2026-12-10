@@ -10,17 +10,18 @@ No FUSE, no per-user POSIX ACLs, no orchestration system.
 
 ## Current status
 
-**RI-0 (foundation and contracts), RI-1a (development identity service), RI-1b (account administration), RI-1c (identity backup, recovery and upgrade validation), RI-2 (host mount propagation, accepted) and RI-3a (storage engine and root validation) are complete.** A development Keycloak runs on `127.0.0.1:8480` with synthetic accounts and synthetic clients only, administered with `identity/bin/research-admin`. A dev storage root is initialized and a dedicated dev MongoDB (`ri-dev-storage`, no published port) runs. Neither application has been integrated or changed.
+**RI-0 (foundation and contracts), RI-1a (development identity service), RI-1b (account administration), RI-1c (identity backup, recovery and upgrade validation), RI-2 (host mount propagation, accepted), RI-3a (storage engine and root validation) and RI-3b (centralized storage authorization and API) are complete.** A development Keycloak runs on `127.0.0.1:8480` with synthetic accounts and synthetic clients only, administered with `identity/bin/research-admin`. A dev storage root is initialized; a dedicated dev MongoDB and the storage API (`ri-dev-storage`, Unix socket only, no published port) run with synthetic clients and principals. Neither application has been integrated or changed.
 
 | Area | State |
 |---|---|
 | Architecture, boundaries, authority | `docs/ARCHITECTURE.md` (proposed) |
-| Contracts | 21 JSON Schemas, 2 OpenAPI documents, 82 examples; validated offline (`scripts/test.sh`) |
+| Contracts | 21 JSON Schemas, 2 OpenAPI documents (storage API 0.2.0), 89 examples; validated offline (`scripts/test.sh`) |
 | Identity (RI-1a, RI-1b, RI-1c) | Keycloak + PostgreSQL dev deployment, realm as code; `research-admin` CLI with a least-privilege admin client and an audit journal; relying-party authorization client `clients/oidc_rp.py`; backup, verification, restore and upgrade procedure with recovery and upgrade drills; live acceptance tests (`identity/README.md`) |
 | Storage configuration | Explicit storage modes, fail-closed rules, 3 environment examples (`docs/STORAGE-CONFIGURATION.md`, `deploy/env/`) |
-| Storage engine (RI-3a) | Physical root validation (local and NAS), controlled initialization, canonical layout, descriptor-relative no-overwrite file operations, structured errors, dedicated MongoDB; offline and live acceptance tests (`storage/README.md`). No API or authorization yet |
+| Storage engine (RI-3a) | Physical root validation (local and NAS), controlled initialization, canonical layout, descriptor-relative no-overwrite file operations, structured errors, dedicated MongoDB; offline and live acceptance tests (`storage/README.md`) |
+| Storage authorization and API (RI-3b) | One decision point (owner, project, share), delegated principals with status verification, identity-pinned read-only sharing, projects, event outbox, MongoDB collections with validators; FastAPI service on a Unix socket with token + `SO_PEERCRED` authentication, in a confined container; offline and live acceptance (`docs/ARCHITECTURE.md` §11, `storage/README.md`) |
 | Spike findings | Tracked requirements SF-01 to SF-17 (`docs/SPIKE-FINDINGS.md`); none implemented |
-| Roadmap | `docs/ROADMAP.md`. **Next: RI-3b, authorization model and API.** |
+| Roadmap | `docs/ROADMAP.md`. **Next: RI-3c, stable file identity** (after operator review of RI-3b). |
 | Deployment and rollback | `docs/DEPLOYMENT-AND-ROLLBACK.md` (plan) |
 | Decisions and open questions | `docs/DECISIONS.md` |
 

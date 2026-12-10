@@ -122,14 +122,24 @@ class Ops:
         return node
 
     @staticmethod
-    def _item(a: fs.Anchor, parent: fs.Node, name: bytes, expect=None) -> fs.Info:
+    def _inspect(a: fs.Anchor, parent: fs.Node, name: bytes, expect=None) -> fs.Info | None:
+        """``expect`` is either ``(st_dev, st_ino)`` (RI-3a tamper check within one
+        operation) or an ``fs.Pin`` (RI-3b: the object's kernel handle, compared on the
+        descriptor that was inspected)."""
+        if isinstance(expect, fs.Pin):
+            return fs.inspect_pinned(a, parent, name, expect)
         info = fs.inspect(a, parent, name)
+        if info is not None and expect is not None and tuple(expect) != info.identity:
+            raise StorageError("identity_mismatch")
+        return info
+
+    @classmethod
+    def _item(cls, a: fs.Anchor, parent: fs.Node, name: bytes, expect=None) -> fs.Info:
+        info = cls._inspect(a, parent, name, expect)
         if info is None:
             raise StorageError("not_found")
         if info.kind == fs.UNSUPPORTED:
             raise StorageError("unsupported_item", info.detail)
-        if expect is not None and tuple(expect) != info.identity:
-            raise StorageError("identity_mismatch")
         return info
 
     @staticmethod
@@ -197,18 +207,43 @@ class Ops:
         entries.sort(key=lambda e: (e["kind"] != "directory", e["name"]))
         return {"space_id": space.space_id, "path": fs.join(parts), "entries": entries}
 
-    def stat(self, a: fs.Anchor, space: layout.Space, path: object, expect=None) -> dict:
+    def stat(self, a: fs.Anchor, space: layout.Space, path: object, expect=None, *,
+             physical: bool = False) -> dict:
+        """Metadata of one item; with ``physical`` also its contract physical_identity,
+        taken from the same descriptor whose ``fstat`` is reported."""
         parts = split(path)
         with self._base(a, space) as base:
             if not parts:
-                return {**metadata(b"", base.info), "path": b""}
+                result = {**metadata(b"", base.info), "path": b""}
+                if physical:
+                    result["physical_identity"] = layout.physical_identity(a, base)
+                return result
             with self._dir(a, base, parts[:-1]) as parent:
-                info = fs.inspect(a, parent, parts[-1])
-                if info is None:
-                    raise StorageError("not_found")
-                if expect is not None and tuple(expect) != info.identity:
-                    raise StorageError("identity_mismatch")
-                return {**metadata(parts[-1], info), "path": fs.join(parts)}
+                if not physical:
+                    info = self._inspect(a, parent, parts[-1], expect)
+                    if info is None:
+                        raise StorageError("not_found")
+                    return {**metadata(parts[-1], info), "path": fs.join(parts)}
+                try:
+                    node = fs.walk(a, (parts[-1],), start=parent)
+                except fs.FsError as exc:
+                    if exc.reason == "not_found":
+                        raise StorageError("not_found") from None
+                    raise
+                with node:
+                    if isinstance(expect, fs.Pin):
+                        fs.check_pin(node.fd, expect)
+                    elif expect is not None and tuple(expect) != node.info.identity:
+                        raise StorageError("identity_mismatch")
+                    result = {**metadata(parts[-1], node.info), "path": fs.join(parts)}
+                    if node.kind != fs.UNSUPPORTED:
+                        result["physical_identity"] = layout.physical_identity(a, node)
+                    return result
+
+    def space_identity(self, a: fs.Anchor, space: layout.Space) -> dict:
+        """physical_identity of a provisioned space directory (recorded by RI-3b)."""
+        with self._base(a, space) as base:
+            return layout.physical_identity(a, base)
 
     def open_read(self, a: fs.Anchor, space: layout.Space, path: object, expect=None) -> tuple[int, dict]:
         """A read descriptor for a supported regular file (the caller closes it)."""
@@ -220,6 +255,12 @@ class Ops:
             if info.kind != fs.FILE:
                 raise StorageError("not_a_file")
             fd, opened = fs.open_regular_file(a, parent, parts[-1], info)
+            try:
+                if isinstance(expect, fs.Pin):
+                    fs.check_pin(fd, expect)  # the descriptor that will be read
+            except BaseException:
+                os.close(fd)
+                raise
             return fd, {**metadata(parts[-1], opened), "path": fs.join(parts), "snapshot": snapshot(opened.st)}
 
     # ------------------------------------------------------------- creating --

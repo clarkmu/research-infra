@@ -10,7 +10,11 @@
 //   * one document research_storage.deployment {_id: "deployment"} binding this database to
 //     the persistent root's storage_id (RI_STORAGE_ID): a database paired with the wrong
 //     storage root is refused (exit 3), the database analogue of the root marker.
-// It creates no other collection (D-54: no speculative collections, no file inventory).
+// RI-3b: it then applies storage/mongodb/collections.json (D-61): each collection is created
+// with its $jsonSchema validator (validationLevel strict, validationAction error) or has the
+// validator replaced (collMod), and its indexes are created; deployment.schema_version is set.
+// A schema_version lower than the deployment's is refused (exit 4: no downgrade). Only the
+// collections listed there exist (no file inventory, ever: D-03).
 const fs = require('fs');
 const read = (name) => fs.readFileSync('/run/secrets/' + name, 'utf8').trim();
 const storageId = process.env.RI_STORAGE_ID;
@@ -43,5 +47,32 @@ if (!doc) {
   print(JSON.stringify({ok: false, error: 'storage_id_mismatch'}));
   quit(3);
 }
-print(JSON.stringify({ok: true, user: user, binding: binding,
-                      collections: sdb.getCollectionNames().sort()}));
+const spec = JSON.parse(fs.readFileSync('/opt/ri-storage/collections.json', 'utf8'));
+const current = deployment.findOne({_id: 'deployment'});
+if ((current.schema_version || 1) > spec.schema_version) {
+  print(JSON.stringify({ok: false, error: 'schema_downgrade_refused', deployed: current.schema_version,
+                        offered: spec.schema_version}));
+  quit(4);
+}
+const existing = sdb.getCollectionNames();
+const applied = {};
+for (const [name, def] of Object.entries(spec.collections)) {
+  const options = {validator: def.validator, validationLevel: 'strict', validationAction: 'error'};
+  if (existing.includes(name)) {
+    sdb.runCommand(Object.assign({collMod: name}, options));
+    applied[name] = 'validator_updated';
+  } else {
+    sdb.createCollection(name, options);
+    applied[name] = 'created';
+  }
+  for (const index of def.indexes) {
+    const opts = {name: index.name};
+    for (const key of ['unique', 'sparse', 'partialFilterExpression']) {
+      if (index[key] !== undefined) opts[key] = index[key];
+    }
+    sdb.getCollection(name).createIndex(index.key, opts);
+  }
+}
+deployment.updateOne({_id: 'deployment'}, {$set: {schema_version: spec.schema_version}});
+print(JSON.stringify({ok: true, user: user, binding: binding, schema_version: spec.schema_version,
+                      applied: applied, collections: sdb.getCollectionNames().sort()}));

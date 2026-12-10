@@ -51,6 +51,11 @@ storage/bin/ri-storage provision principal|project <32-hex id>
 storage/bin/ri-storage ls|stat <space_id> [path]
 storage/bin/ri-storage sweep-staging [--older-than SECONDS]
 storage/bin/ri-storage db init|up|down|status|configure|health|measure|logs|destroy [--yes]
+storage/bin/ri-storage api init|build|up|down|status|logs|health|measure|socket
+storage/bin/ri-storage api client add <id> [--application APP] --capability CAP [...] [--peer-uid UID ...] [--expires-in S]
+storage/bin/ri-storage api client rotate|disable|enable <id> | api client list
+storage/bin/ri-storage principal set <pid> --status active|disabled [--app APP ...] | principal remove <pid> | principal list
+storage/bin/ri-storage authz reconcile
 ```
 
 **Initialization is explicit and refusing.** `init-root` requires the configured `storage_id` to be typed again, refuses the placeholder id, verifies the required mount first (an absent NAS creates nothing), and refuses:
@@ -71,11 +76,46 @@ Running it again on its own root reports `already_initialized` and changes nothi
 - Authentication on. The root user `ri_root` is for `configure` only; the service user `ri_storage` has `readWrite` on `research_storage` only (SCRAM-SHA-256). Passwords are generated into `$RI_STATE_ROOT/storage/secrets/` (0600, owner-checked) and passed as Compose secrets; nothing is committed and nothing appears in the environment.
 - **No published port.** The database listens only on its internal Compose network (`<project>-db`, `internal: true`). RI-3b's service joins that network. A loopback port would need an explicit decision.
 - State under `$RI_STATE_ROOT/storage/mongodb/{db,configdb}`, never on the NAS.
-- `configure` is idempotent and creates exactly one collection, `deployment`, with one document binding the database to the deployment's `storage_id` and environment (D-54). It refuses (exit 3) a database bound to another `storage_id`. No other collection is created before RI-3b defines it.
+- `configure` is idempotent. It creates the `deployment` collection with one document binding the database to the deployment's `storage_id` and environment (D-54), and refuses (exit 3) a database bound to another `storage_id`. Since RI-3b it also applies `storage/mongodb/collections.json` (schema version 2: `spaces`, `projects`, `shares`, `principal_status`, `outbox`, with `$jsonSchema` validators at `validationLevel: strict`, `validationAction: error`, and their indexes). It refuses to downgrade a newer schema (exit 4). The API verifies the validators and indexes at startup.
 
 Measured (dev, idle): healthy 5.8 s after `up` from empty and 5.8 s on restart; memory 103–105 MiB of 1 GiB; 49–50 pids; CPU < 0.5 %; state 201 MiB on disk (mostly WiredTiger journal preallocation; data 139 bytes); image 950 MB.
 
 Advisories at start-up that are not changed (host settings, out of scope): `vm.swappiness`, transparent huge pages and `vm.max_map_count`. The entrypoint's temporary initialization `mongod` runs briefly without access control, reachable only inside the container, before the authenticated server starts.
+
+## Storage API (RI-3b)
+
+The authorization service: `research_storage/{authz,principals,serviceauth,metadata,mongorepo,outbox,api,httpapi,server,healthcheck,reconcile}.py`. Design: `docs/ARCHITECTURE.md` §11. Contract: `contracts/openapi/storage-v1.openapi.yaml` 0.2.0.
+
+| Module | Role |
+|---|---|
+| `authz.py` | the decision point `Policy.access` and `engine_target` (grant narrowing, share pins) |
+| `principals.py` | the principal-status source interface, the synthetic source, and `StatusVerifier` (bounded mirror) |
+| `serviceauth.py` | the client registry (token digests, capabilities, peer uids, expiry) and authentication |
+| `metadata.py` | the consistency model, the repository interface, and database-target refusal |
+| `mongorepo.py` | the PyMongo repository (`w=1, j=true`, schema verification) |
+| `outbox.py` | event construction and the relay |
+| `api.py` | the operations (framework-free; unit-tested with `tests/fake_repository.py`) |
+| `httpapi.py` | FastAPI routes, strict request models, error mapping, request ids, timing, logs |
+| `server.py` | configuration, socket creation, `SO_PEERCRED` protocol, startup checks, background relay |
+
+**Image.** `storage/api.Dockerfile`: `python:3.12-slim` by digest, `pip install --require-hashes --only-binary=:all: --no-deps -r storage/requirements-api.lock` (arm64 wheels), `pip check`, application files read-only. No configuration or secret is in the image (`.dockerignore` sends only the needed files). 178 MB.
+
+**Runbook (dev).**
+
+```sh
+storage/bin/ri-storage api build
+storage/bin/ri-storage api up                   # also applies db configure; waits for healthy
+storage/bin/ri-storage api client add ri-dev-tools --application ri-dev-tools --capability act_for_principals
+storage/bin/ri-storage principal set 0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d01 --status active --app ri-dev-tools
+python3 -I -c 'import sys; sys.path.insert(0, "clients"); from storage_client import *; \
+  c = StorageClient(sys.argv[1], read_token_file(sys.argv[2])); print(c.call("GET", "/v1/spaces", principal=sys.argv[3]).json())' \
+  "$(storage/bin/ri-storage api socket)" ~/.local/state/research-infra/dev/state/storage/secrets/api-clients/ri-dev-tools.token \
+  0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d01
+```
+
+`clients/storage_client.py` is a dependency-free Unix-socket client (vendored by applications at integration).
+
+**Measured (acceptance run `12101735`, 2026-12-10; full numbers in the RI-3b evidence):** service start 161–169 ms, healthy 2.3 s after `up`; idle API 46–47 MiB, 7 pids; MongoDB 106–107 MiB. Authorization decision (Server-Timing `authz`) p50 0.19–0.49 ms, p95 ≤ 0.81 ms. Principal status cached p50 0.6 ms, uncached (source read and mirror write) p50 2.4–2.6 ms. Server time, local / NAS (p50): metadata 1.5 / 3.2 ms; 4 KiB read 1.6 / 3.2 ms; 4 KiB create 9.4 / 5.9 ms; 1000-entry listing 20 / 23 ms; metadata through a share 3.5 / 5.5 ms. 16 concurrent clients: 470–485 requests/s, 0 errors. Streaming 1 GiB local at 950 MiB/s (direct read 737); 512 MiB from the NAS at 112 MiB/s, equal to a direct read. Root loss detected in 9–10 s (engine probe).
 
 ## Reuse from Spark Chat V2 (`~/code/spark-chat-v2` at `c07675bf`, read only)
 
@@ -94,9 +134,10 @@ Code was copied and adapted. There is no runtime dependency on Spark Chat, and n
 
 ## Tests
 
-- Offline: `scripts/test.sh` (58 engine tests in `tests/test_storage_engine.py`, on temporary local roots under the isolation guard).
+- Offline: `scripts/test.sh` (58 engine tests in `tests/test_storage_engine.py`; 42 authorization, delegation, sharing, outbox, service-authentication and deployment tests in `tests/test_storage_authz.py`; on temporary local roots under the isolation guard).
 - Live, explicit (never from `scripts/test.sh`):
   - `python3 -I storage/scripts/acceptance.py --conf ~/.config/research-infra/ri3a-storage-acceptance.conf --out <evidence dir>`: a disposable local root and a disposable directory `<NAS mount>/ri-acc-ri3a/<run>/` on the real NAS, a read-only bind in a disposable `ri-acc-ri3a-ro-*` container, performance and memory. It never unmounts anything and removes all it creates. Site values come only from the conf file (example `deploy/env/ri3a-storage-acceptance.conf.example`).
+  - `python3 -I storage/scripts/api_acceptance.py --conf ~/.config/research-infra/ri3a-storage-acceptance.conf --out <evidence dir> [--fixtures local,nas]`: the API end to end on a disposable local root and a disposable NAS directory, each with its own MongoDB and API (`ri-acc-ri3b-<run>-<fixture>`). It covers delegation, the permission matrix, sharing pins, revocation, peer credentials from other uids (labelled probe containers), database reachability from research containers, outages, crash, interrupted relay, concurrency and performance, and removes everything it creates.
   - `python3 -I storage/scripts/db_test.py --env <acceptance env> --out <dir> [--destroy]`: start, health, authentication, refusal, least privilege, restart persistence, isolation, clean shutdown, cleanup. Acceptance environments only (`ri-acc-*`); it refuses dev.
 
 ## Limits (RI-3a)
@@ -105,3 +146,12 @@ Code was copied and adapted. There is no runtime dependency on Spark Chat, and n
 - No authorization: any caller of the engine may address any provisioned space. The engine is a library with no server and no socket.
 - The NFSv3 directory fallback (reserve then replace) leaves an empty directory under the target name if the process dies between `mkdir` and `rename`. It never loses or overwrites data.
 - `sweep-staging` removes only `staging/op-*` directories older than the threshold. Interrupted operations clean up immediately; on NFS a transient `.nfs*` entry is waited out for up to about 1.6 s, and anything still left is logged and left for the sweep. A cleanup failure never replaces the operation's own error.
+
+## Limits (RI-3b)
+
+- Sharing is identity-pinned (D-64): it fails closed on rename, move or replacement and is development-only. Durable, rename-following sharing is RI-3c.
+- Principal status comes from a synthetic registry (development); Keycloak is RI-8. Disabling takes effect within `max_age` (60 s) or at once after `POST /v1/principals/{id}/status/invalidate`.
+- Revocation applies to the next request; streams and copies already authorized complete (D-66). Mount withdrawal is RI-5.
+- In dev the client uid equals the data uid (D-57), so the token, not the peer uid, separates clients from research processes there.
+- Uploads are single requests up to 64 MiB (RI-3d adds resumable uploads); there is no delete or trash route (RI-3d).
+- Root loss is detected by the engine's periodic probe (≤ about 10 s); until then operations continue on the validated root handle (RI-3a).

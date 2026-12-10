@@ -1,13 +1,14 @@
-# research-infra storage metadata database: dedicated MongoDB (RI-3a, D-17, D-54).
+# research-infra storage: dedicated MongoDB (RI-3a, D-17, D-54) and the storage API (RI-3b, D-62).
 #
-# Development and acceptance only. Do not run this file directly: use storage/bin/ri-storage db ...,
-# which validates the env file, prepares the state directories and secrets, and refuses
-# production. Every value comes from the env file (RI_*) or the generated secret files under
+# Development and acceptance only. Do not run this file directly: use storage/bin/ri-storage
+# db ... / api ..., which validate the env file, prepare state directories, secrets and the
+# client registry, set every variable below, and refuse production. Every value comes from the env file (RI_*) or the generated secret files under
 # $RI_STATE_ROOT/storage/secrets/; nothing site-specific or secret is committed.
 #
 # Never the shared host mongod on 127.0.0.1:27017. No published port: the database is reachable
-# only on the internal network below (RI-3b's storage service will join it). Authentication is on
-# (the image enables --auth when a root user is configured).
+# only on the internal network below, which the storage API joins. Authentication is on (the
+# image enables --auth when a root user is configured). The API publishes no port either: it
+# listens only on a Unix socket in $RI_STATE_ROOT/storage/api/run (0700 directory, 0600 socket).
 #
 # Image pinned by multi-arch index digest (linux/arm64 verified on the DGX Spark); see
 # storage/README.md "Versions" before changing it.
@@ -66,6 +67,73 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  api:
+    # Built locally from storage/api.Dockerfile (base and wheels pinned by digest and hash).
+    image: ${RI_STORAGE_API_IMAGE:-ri-storage-api:0.2.0}
+    container_name: ${RI_MONGODB_PROJECT}-api
+    labels:
+      org.research-infra.env: ${RI_ENVIRONMENT}
+      org.research-infra.component: storage-api
+    # The data uid (D-57 dev: 1000; production: a dedicated uid, D-20). Never root.
+    user: "${RI_DATA_UID:-65534}:${RI_DATA_GID:-65534}"
+    environment:
+      RI_ENVIRONMENT: ${RI_ENVIRONMENT}
+      RI_DATA_UID: ${RI_DATA_UID:-}
+      RI_DATA_GID: ${RI_DATA_GID:-}
+      RI_STORAGE_MODE: ${RI_STORAGE_MODE:-}
+      RI_STORAGE_ROOT: ${RI_STORAGE_ROOT:-}
+      RI_STORAGE_ID: ${RI_STORAGE_ID:-}
+      RI_STORAGE_REQUIRED_MOUNT: ${RI_STORAGE_REQUIRED_MOUNT:-}
+      RI_STORAGE_MOUNT_FSTYPE: ${RI_STORAGE_MOUNT_FSTYPE:-}
+      RI_STORAGE_MOUNT_SOURCE: ${RI_STORAGE_MOUNT_SOURCE:-}
+      RI_SCRATCH_ROOT: ${RI_SCRATCH_ROOT:-}
+      RI_STATE_ROOT: ${RI_STATE_ROOT}
+      RI_VIEWS_ROOT: ${RI_VIEWS_ROOT:-}
+      RI_STORAGE_API_SOCKET: /run/ri-storage/api.sock
+      RI_STORAGE_API_SOCKET_MODE: ${RI_STORAGE_API_SOCKET_MODE:-0600}
+      RI_STORAGE_API_CLIENTS: /etc/ri-storage/clients.json
+      RI_STORAGE_API_PRINCIPALS: /etc/ri-storage/principals.json
+      RI_STORAGE_API_STATUS_MAX_AGE: ${RI_STORAGE_API_STATUS_MAX_AGE:-60}
+      RI_STORAGE_API_SHARING: ${RI_STORAGE_API_SHARING:-identity-pinned}
+      RI_STORAGE_API_TEST_FAULTS: ${RI_STORAGE_API_TEST_FAULTS:-}
+      RI_MONGODB_HOST: ${RI_MONGODB_PROJECT}-mongodb
+      RI_MONGODB_DATABASE: ${RI_STORAGE_API_DATABASE:-research_storage}
+      RI_MONGODB_PASSWORD_FILE: /run/secrets/mongodb-storage.password
+    secrets:
+      - mongodb-storage.password
+    volumes:
+      # The persistent root (local mode) or the directory holding it / its required mount
+      # (external mode), at the same absolute path, so the configuration is identical.
+      - ${RI_STORAGE_API_BIND:-/nonexistent}:${RI_STORAGE_API_BIND:-/nonexistent}
+      - ${RI_STATE_ROOT}/storage/api/run:/run/ri-storage
+      - ${RI_STATE_ROOT}/storage/api/config:/etc/ri-storage:ro
+    networks: [db]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "research_storage.healthcheck"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 15s
+      start_interval: 1s
+    mem_limit: ${RI_STORAGE_API_MEM_LIMIT:-512m}
+    cpus: ${RI_STORAGE_API_CPUS:-2.0}
+    pids_limit: 256
+    stop_grace_period: 15s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 secrets:
   mongodb-root.password:
     file: ${RI_STATE_ROOT}/storage/secrets/mongodb-root.password
@@ -73,7 +141,7 @@ secrets:
     file: ${RI_STATE_ROOT}/storage/secrets/mongodb-storage.password
 
 networks:
-  # Internal: no route outside Docker, no host port. RI-3b's service container joins it.
+  # Internal: no route outside Docker, no host port. Only mongodb and the storage API join it.
   db:
     name: ${RI_MONGODB_PROJECT}-db
     internal: true

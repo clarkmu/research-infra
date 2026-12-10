@@ -79,7 +79,9 @@ class FsError(Exception):
 
     Reasons: not_found, not_directory, symlink, mount_crossing, unsupported_type,
     multiply_linked, inaccessible, changed, exists, not_empty, into_itself, read_only,
-    no_space, ownership_mismatch, permission_mismatch, identity_unavailable."""
+    no_space, ownership_mismatch, permission_mismatch, identity_unavailable,
+    identity_changed (an object no longer has its pinned handle, RI-3b),
+    space_identity_changed (a space directory no longer has its recorded handle, RI-3b)."""
 
     def __init__(self, reason: str, depth: int | None = None):
         super().__init__(reason)
@@ -701,3 +703,46 @@ def object_handle(fd: int) -> tuple[int, bytes]:
     if not 1 <= size <= MAX_HANDLE_BYTES:
         raise FsError("identity_unavailable")
     return kind, buffer.raw[8:8 + size]
+
+
+# ------------------------------------------------------------ identity pins ---
+# RI-3b: authorization that is bound to one physical object (a share target, a space
+# directory) is checked by comparing the kernel handle of the *descriptor the operation
+# then uses*, never by re-resolving a path. A rename keeps the handle; a replacement
+# (delete + create, editor save by rename, inode reuse) changes it. Durable references
+# that follow renames by handle are RI-3c.
+
+@dataclass(frozen=True)
+class Pin:
+    """An expected physical identity: the (handle_type, handle) name_to_handle_at gives."""
+    handle_type: int
+    handle: bytes
+
+    @classmethod
+    def of(cls, fd: int) -> "Pin":
+        kind, raw = object_handle(fd)
+        return cls(kind, raw)
+
+
+def check_pin(fd: int, pin: Pin, reason: str = "identity_changed") -> None:
+    """FsError(reason) unless the object held by ``fd`` has exactly ``pin``'s handle.
+    A filesystem that cannot produce a handle fails closed the same way."""
+    try:
+        current = Pin.of(fd)
+    except FsError:
+        raise FsError(reason) from None
+    if current != pin:
+        raise FsError(reason)
+
+
+def inspect_pinned(anchor: Anchor, directory: Node, name: bytes, pin: Pin) -> Info | None:
+    """``inspect`` plus a handle comparison on the same descriptor; None if absent."""
+    try:
+        node = _open_child(anchor, directory.fd, name, 0)
+    except FsError as exc:
+        if exc.reason == "not_found":
+            return None
+        raise
+    with node:
+        check_pin(node.fd, pin)
+        return node.info

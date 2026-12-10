@@ -2,7 +2,17 @@
 
 ## State (2026-12-10)
 
-**RI-3a is complete (storage engine and root validation).** RI-2 was accepted by the operator.
+**RI-3b is complete (centralized storage authorization and API), pending operator review.** No application is connected; RI-3c has not started.
+
+- **Authorization:** one decision point `authz.Policy.access(actor, space, path, action)` with owner, project and share grant sources; deny by default; `not_found` for anything not granted; permission matrix in `docs/ARCHITECTURE.md` §11.2.
+- **Delegation and status:** clients authenticate with a token (stored as SHA-256) **and** the kernel's `SO_PEERCRED` uid; `act_for_principals` clients name the principal in `X-Research-Principal`; the principal must be active with the application's `user` role in a bounded status mirror (synthetic source in dev; Keycloak at RI-8).
+- **Sharing:** read-only, one recipient, identity-pinned (D-64): rename or move fails closed, replacement suspends the grant, never transferred. Development only; durable sharing is RI-3c.
+- **Metadata:** `research_storage` schema 2 (`spaces`, `projects`, `shares`, `principal_status`, `outbox`, validators and indexes); single-document commits with embedded events and a relay (D-61); `ri-storage authz reconcile`.
+- **Service:** FastAPI on a Unix socket, container `ri-dev-storage-api` (data uid, no capabilities, read-only rootfs, internal network only, no port), image `ri-storage-api:0.2.0` from a pinned base and hash-locked wheels. Dev clients `ri-dev-tools` and `ri-dev-ops`; two synthetic principals.
+- **Evidence** (`~/code/agent-reports/research-infra/RI-3b-evidence/`): `scripts/test.sh` 226 tests OK (42 new); contracts 21 schemas, 89 examples, 36 OpenAPI operations; live API acceptance run `12101735`: **261 checks, 0 failed** (local 135, NAS 126; `acceptance/api-acceptance.json`); NAS revocation stress, 30 cycles: no read started after a revoke returned succeeded (4 672 reads); RI-3a regressions: acceptance `ri3a-20261210T224715Z-85e9bb` 78 PASS, 0 FAIL, `db_test.py` 11/11; production snapshot diff = the new `ri-dev-storage-api` container only.
+- **Measurements** (acceptance): authorization decision p50 ≤ 0.5 ms; principal status cached 0.6 ms, uncached 2.4–2.6 ms; metadata 1.5 ms local, 3.2 ms NAS; 16 concurrent clients 470–485 requests/s; NAS streaming equal to direct reads; API idle 47 MiB, starts in about 165 ms, healthy in 2.3 s.
+
+**RI-3a (complete): storage engine and root validation.** RI-2 was accepted by the operator.
 
 - `storage/research_storage/`: configuration and cross-field checks; physical validation of the four roots (marker, `storage_id`, required mount by descriptor `mnt_id`, `st_dev` and fsid, fstype, source, owner, mode, no symlinks, root handle binding); failure classes `configuration` and `unavailable`; explicit, refusing initialization; canonical layout by immutable ids; descriptor-relative operations (list, metadata, streamed read, create, mkdir, rename, move, copy) that never overwrite; a fail-closed execution boundary; nine error categories. CLI `storage/bin/ri-storage`. Runbook: `storage/README.md`.
 - **Spark Chat reuse:** `safefs`, `verify_mount`, root validation, `StorageService` and file operations were copied and adapted from Spark Chat V2 `c07675bf`, with no runtime dependency (`storage/README.md` "Reuse").
@@ -66,9 +76,20 @@
 
 ## Next
 
-**RI-3b: authorization model and API** (`docs/ROADMAP.md`). Not started. RI-3c (stable identity) and RI-3d (trash and uploads) stay separate milestones.
+**Operator review of RI-3b**, then **RI-3c: stable file identity** (`docs/ROADMAP.md`, scope extended by RI-3b: `ref` share grants beside `pinned_path`, Q-27). RI-3d (trash and uploads) stays separate.
 
 ## Decisions waiting for the operator
+
+From RI-3b:
+- D-64: identity-pinned sharing as the development mechanism until RI-3c (refused in production); Q-27 migrate or drop those grants at RI-3c;
+- D-61 / Q-25: standalone MongoDB with single-document commits and an outbox relay, or a replica set (transactions, change streams) before RI-4;
+- D-62, D-67 / Q-26: production API layout (socket path and group, a client uid distinct from the data uid, token distribution, `CAP_DAC_READ_SEARCH` for RI-3c);
+- D-63 / Q-28: principal-status `max_age` 60 s and the RI-8 disable hook;
+- D-66: revocation applies to the next request; open streams and copies complete (RI-5 owns handle invalidation);
+- D-68: bounded 2 s admission wait with 8 engine workers;
+- deviations 16–19 (contract extensions, OpenAPI 0.2.0, no `CAP_DAC_READ_SEARCH`, RI-3a module changes);
+- D-69 / Q-29: custom directories recorded as a future extension (group source and administration unplanned);
+- Q-30: 64 MiB single-request upload limit until RI-3d.
 
 From RI-3a:
 - D-57: dev data UID = operator UID 1000 (dev only; production D-20 still open);

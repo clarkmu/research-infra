@@ -26,7 +26,8 @@ VARS = {
 }
 # Variables owned by other parts of the deployment (identity, MongoDB, ports, tokens). They
 # are allowed in the same env file but are not part of the storage configuration.
-OTHER_PREFIXES = ("RI_IDENTITY_", "RI_MONGODB_", "RI_PORT_", "RI_COMPOSE_", "RI_TOKEN_FILE_", "RI_IMAGE_")
+OTHER_PREFIXES = ("RI_IDENTITY_", "RI_MONGODB_", "RI_PORT_", "RI_COMPOSE_", "RI_TOKEN_FILE_", "RI_IMAGE_",
+                  "RI_STORAGE_API_")
 
 # The all-zero version-4 UUID used by the env examples. It is schema-valid on purpose (the
 # examples must validate) but is refused wherever a real root is validated or initialized.

@@ -65,6 +65,24 @@ storage/bin/ri-storage db health
 - **Upgrades of MongoDB** are a digest change in `storage/compose.yaml`, rehearsed in an `ri-acc-*` environment with `db_test.py` first; no data beyond the binding exists before RI-3b.
 - **Acceptance (`storage/scripts/acceptance.py`)** creates only `<RI3A_LOCAL_BASE>/<run>/`, `<NAS mount>/ri-acc-ri3a/<run>/` and `ri-acc-ri3a-ro-*` containers (`--network none`, `cap_drop ALL`), and removes them all; it never unmounts, remounts or changes the NAS.
 
+## Storage API (RI-3b)
+
+Runbook: `storage/README.md` ("Storage API").
+
+```sh
+storage/bin/ri-storage api build                       # image from pinned base + hash-locked wheels
+storage/bin/ri-storage api up                          # init dirs/registries, MongoDB up, db configure (schema 2), API up, wait healthy
+storage/bin/ri-storage api client add <id> --application <app> --capability act_for_principals [--peer-uid <uid>]
+storage/bin/ri-storage principal set <principal_id> --status active --app <app>      # synthetic source, dev only
+storage/bin/ri-storage api health | api measure | api logs | authz reconcile
+storage/bin/ri-storage api down                        # stops and removes only the API container
+```
+
+- **Dev deployment (2026-12-10):** `ri-dev-storage-api` (image `ri-storage-api:0.2.0`, arm64), Compose project `ri-dev-storage` beside `ri-dev-storage-mongodb`, internal network `ri-dev-storage-db`, no published port, socket `$RI_STATE_ROOT/storage/api/run/api.sock`, `restart: unless-stopped`. MongoDB took schema version 2 (collections and validators; the deployment binding was unchanged). Dev clients `ri-dev-tools` (`act_for_principals`, application `ri-dev-tools`) and `ri-dev-ops` (`admin`, `read_events`); two synthetic principals `0d0d…01`, `0d0d…02`.
+- **Restart and recovery:** `api up` is idempotent. The service waits for the database at startup and refuses (exit 3) a database bound to another `storage_id` or with another schema. Database or root outages give 503 and readiness 503 until they recover, with no restart needed. Pending events are relayed every 2 s, or by `authz reconcile`.
+- **Rollback of RI-3b in dev:** `api down`; `docker image rm ri-storage-api:0.2.0`; delete `$RI_STATE_ROOT/storage/api` and `secrets/api-clients`. To drop the metadata as well, run `db destroy --yes` and `db up && db configure` (dev holds only synthetic records). The RI-3a engine and root are unaffected.
+- **Acceptance (`storage/scripts/api_acceptance.py`)** creates only `/var/tmp/ri-acc-ri3b/<run>/`, `<NAS mount>/ri-acc-ri3b/<run>/`, Compose projects `ri-acc-ri3b-<run>-{local,nas}` and short-lived labelled probe containers (`--cap-drop ALL`), and removes them all.
+
 ## Host propagation test (RI-2)
 
 Runbook: `scripts/host-propagation-test/README.md`. It is operator-run, with one `sudo` invocation of one fixed, hash-checked script and no sudoers change.

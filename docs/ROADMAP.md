@@ -140,7 +140,17 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 | Rollback | Disposable roots |
 | Exclusions | API server, authorization, stable identity, trash lifecycle, uploads, publication, mount authorization (MongoDB was moved in by the RI-3a assignment) |
 
-### RI-3b: Authorization model and API
+### RI-3b: Authorization model and API. **Done (2026-12-10)**, pending operator review; see result notes
+
+**Result notes.**
+- `storage/research_storage/{authz,principals,serviceauth,metadata,mongorepo,outbox,api,httpapi,server,healthcheck,reconcile}.py`; collections and validators `storage/mongodb/collections.json` (schema 2); image `storage/api.Dockerfile` + `storage/requirements-api.lock`; Compose service `api`; CLI `api`, `api client`, `principal`, `authz reconcile`; client `clients/storage_client.py`; OpenAPI 0.2.0; `share-grant` and `principal-status` contracts extended (DECISIONS deviations 16–19; D-60 to D-69).
+- Offline: 42 tests in `tests/test_storage_authz.py`; full suite 226 tests OK.
+- Live `storage/scripts/api_acceptance.py` final run `12101735`: **261 checks, 0 failed** (local 135, NAS 126), each fixture with its own MongoDB and API (`~/code/agent-reports/research-infra/RI-3b-evidence/`). Earlier runs exposed real problems, fixed: the image set an unknown `RI_*` variable (refused at start); 16 concurrent clients hit `capacity_exhausted` (D-68); the container's NFS mount source must name the bound subdirectory (D-67). They also exposed harness errors, corrected: a probe uid that was in fact registered; a server reset counted as not refused; an event limit above the maximum; a root-loss check that ignored the engine's 10 s probe; and a revocation check that classified reads by completion instead of start time. A dedicated 30-cycle NAS stress then showed that no read started after a revoke returned succeeded (4 672 reads).
+- RI-3a regressions re-run: acceptance 78 PASS, 0 FAIL (NFS staging cleanup included); `db_test.py` 11/11.
+- Capacity: with 8 engine workers and fail-fast admission, 16 concurrent clients got 313 of 800 `capacity_exhausted`; a bounded 2 s admission wait (D-68) gave 0.
+- NFS bind subtlety: inside a container an NFS bind of a subdirectory reports source `server:/export/<subdir>` (D-67).
+- Dev: `ri-dev-storage-api` running beside `ri-dev-storage-mongodb`.
+- Not done, by scope: stable references (RI-3c), trash, deletion and uploads (RI-3d), mount plans (RI-4), any application connection, Keycloak status source (RI-8).
 
 | | |
 |---|---|
@@ -154,8 +164,8 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 
 | | |
 |---|---|
-| Scope | Handle-bound references and file shares; resolver with `CAP_DAC_READ_SEARCH` (service container only); transitions; `ref.identity_mismatch` events |
-| Acceptance | Spike F1–F8 regressions: F2, F3, F8 now **deny**; F7 repaired; handles verified stable across a NAS client remount (Q-11) |
+| Scope | Handle-bound references and file shares; resolver with `CAP_DAC_READ_SEARCH` (service container only); transitions; `ref.identity_mismatch` events. From RI-3b: `identity_binding: ref` share grants beside `pinned_path` (D-64), created from `ref_id`; decide migration or removal of development `pinned_path` grants (Q-27); rename-following for shared folders and files, through the same `Policy` share source and `engine_target`, never a second decision point; share suspension and re-confirmation through ref transitions; enable sharing in production only with `ref` grants |
+| Acceptance | Spike F1–F8 regressions: F2, F3, F8 now **deny**; F7 repaired; handles verified stable across a NAS client remount (Q-11); RI-3b's rename, replacement and concurrent-modification share tests re-run with `ref` grants (rename followed, replacement denied) |
 | Security | The capability is confined to the storage container; containers lack it (I4 re-run) |
 | Exclusions | Periodic scanner beyond marking |
 
@@ -222,6 +232,10 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 | Exclusions | Production deployment itself (requires approval) |
 
 ---
+
+## Future: administrator-defined custom directories (recorded 2026-12-10, not scheduled)
+
+Directories such as "Course 101 - Homework Assignments" or "Laboratory Reference Data", assigned by administrators to principals or groups, with a configurable display name, read-only or read-write access, and optional per-application visibility, served through the same authorization and mount architecture (ARCHITECTURE §12, D-69). RI-3b keeps the model open (new space kind, new grant source, `Caller.application` available). Not yet planned: the group source (Q-29), administration tooling and UI, mount presentation (after RI-4/RI-5), JupyterLab presentation (after RI-7). Spark Chat's organization (Personal, Shared, Projects, Generated Results) is the basis, and JupyterLab will expose the same spaces natively. JupyterHub's own directory layout need not be preserved, but its data, environments, configuration, tiers and functionality must be.
 
 ## Future integration phases (out of scope until explicitly approved)
 

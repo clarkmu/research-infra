@@ -1,0 +1,941 @@
+{
+ "_comment": [
+  "research_storage collections (RI-3b, D-61). Applied by storage/mongodb/configure.js as ri_root",
+  "(createCollection/collMod + createIndex, idempotent) and verified read-only by the storage API",
+  "at start-up and readiness. Generated once; edit together with storage/research_storage/mongorepo.py",
+  "and bump schema_version (also metadata.SCHEMA_VERSION)."
+ ],
+ "schema_version": 2,
+ "collections": {
+  "spaces": {
+   "validator": {
+    "$jsonSchema": {
+     "bsonType": "object",
+     "required": [
+      "_id",
+      "space_id",
+      "kind",
+      "physical",
+      "created_at"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "_id": {
+       "bsonType": "string",
+       "pattern": "^(personal|project|generated|home):[0-9a-f]{32}$"
+      },
+      "space_id": {
+       "bsonType": "string",
+       "pattern": "^(personal|project|generated|home):[0-9a-f]{32}$"
+      },
+      "kind": {
+       "enum": [
+        "personal",
+        "project",
+        "generated",
+        "home"
+       ]
+      },
+      "owner_principal_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "project_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "physical": {
+       "bsonType": "object",
+       "required": [
+        "storage_id",
+        "relative_root",
+        "identity"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "storage_id": {
+         "bsonType": "string",
+         "minLength": 1
+        },
+        "relative_root": {
+         "bsonType": "string",
+         "pattern": "^(users/[0-9a-f]{32}/(personal|home)|projects/[0-9a-f]{32}/files|generated/[0-9a-f]{32})$"
+        },
+        "identity": {
+         "bsonType": "object",
+         "required": [
+          "fsid",
+          "handle_type",
+          "handle",
+          "inode"
+         ],
+         "additionalProperties": false,
+         "properties": {
+          "fsid": {
+           "bsonType": "string",
+           "pattern": "^[0-9a-f]+:[0-9a-f]+$"
+          },
+          "handle_type": {
+           "bsonType": [
+            "int",
+            "long"
+           ],
+           "minimum": 0
+          },
+          "handle": {
+           "bsonType": "string",
+           "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "inode": {
+           "bsonType": [
+            "int",
+            "long"
+           ],
+           "minimum": 0
+          }
+         }
+        }
+       }
+      },
+      "created_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      }
+     }
+    }
+   },
+   "indexes": []
+  },
+  "projects": {
+   "validator": {
+    "$jsonSchema": {
+     "bsonType": "object",
+     "required": [
+      "_id",
+      "project_id",
+      "space_id",
+      "name",
+      "members",
+      "created_at",
+      "created_by",
+      "grants_version",
+      "pending_events"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "project_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "space_id": {
+       "bsonType": "string",
+       "pattern": "^project:[0-9a-f]{32}$"
+      },
+      "name": {
+       "bsonType": "string",
+       "minLength": 1,
+       "maxLength": 120
+      },
+      "description": {
+       "bsonType": "string",
+       "maxLength": 2000
+      },
+      "members": {
+       "bsonType": "array",
+       "minItems": 1,
+       "maxItems": 500,
+       "items": {
+        "bsonType": "object",
+        "required": [
+         "principal_id",
+         "role",
+         "added_at",
+         "added_by"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "principal_id": {
+          "bsonType": "string",
+          "pattern": "^[0-9a-f]{32}$"
+         },
+         "role": {
+          "enum": [
+           "owner",
+           "member"
+          ]
+         },
+         "added_at": {
+          "bsonType": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+         },
+         "added_by": {
+          "bsonType": "object",
+          "required": [
+           "kind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "kind": {
+            "enum": [
+             "principal",
+             "operator",
+             "service"
+            ]
+           },
+           "principal_id": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]{32}$"
+           },
+           "application": {
+            "bsonType": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,31}$"
+           },
+           "name": {
+            "bsonType": "string",
+            "maxLength": 128
+           }
+          }
+         }
+        }
+       }
+      },
+      "created_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "created_by": {
+       "bsonType": "object",
+       "required": [
+        "kind"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "kind": {
+         "enum": [
+          "principal",
+          "operator",
+          "service"
+         ]
+        },
+        "principal_id": {
+         "bsonType": "string",
+         "pattern": "^[0-9a-f]{32}$"
+        },
+        "application": {
+         "bsonType": "string",
+         "pattern": "^[a-z][a-z0-9-]{1,31}$"
+        },
+        "name": {
+         "bsonType": "string",
+         "maxLength": 128
+        }
+       }
+      },
+      "grants_version": {
+       "bsonType": [
+        "int",
+        "long"
+       ],
+       "minimum": 1
+      },
+      "archived_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "creation_key": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{64}$"
+      },
+      "pending_events": {
+       "bsonType": "array",
+       "items": {
+        "bsonType": "object",
+        "required": [
+         "event_id",
+         "type",
+         "occurred_at",
+         "source",
+         "principals"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "event_id": {
+          "bsonType": "string",
+          "pattern": "^e_[0-9a-f]{32}$"
+         },
+         "type": {
+          "enum": [
+           "project.member_added",
+           "project.member_removed",
+           "project.role_changed",
+           "project.archived",
+           "project.unarchived",
+           "share.created",
+           "share.revoked",
+           "share.suspended"
+          ]
+         },
+         "occurred_at": {
+          "bsonType": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+         },
+         "source": {
+          "enum": [
+           "storage"
+          ]
+         },
+         "actor": {
+          "bsonType": "object",
+          "required": [
+           "kind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "kind": {
+            "enum": [
+             "principal",
+             "operator",
+             "service"
+            ]
+           },
+           "principal_id": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]{32}$"
+           },
+           "application": {
+            "bsonType": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,31}$"
+           },
+           "name": {
+            "bsonType": "string",
+            "maxLength": 128
+           }
+          }
+         },
+         "principals": {
+          "bsonType": "array",
+          "items": {
+           "bsonType": "string",
+           "pattern": "^[0-9a-f]{32}$"
+          },
+          "uniqueItems": true
+         },
+         "subject": {
+          "bsonType": "object",
+          "additionalProperties": false,
+          "properties": {
+           "space_id": {
+            "bsonType": "string",
+            "pattern": "^(personal|project|generated|home):[0-9a-f]{32}$"
+           },
+           "project_id": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]{32}$"
+           },
+           "share_id": {
+            "bsonType": "string",
+            "pattern": "^s_[0-9a-f]{32}$"
+           }
+          }
+         },
+         "detail": {
+          "bsonType": "object"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "indexes": [
+    {
+     "name": "members_principal",
+     "key": {
+      "members.principal_id": 1
+     }
+    },
+    {
+     "name": "pending",
+     "key": {
+      "pending_events.event_id": 1
+     },
+     "sparse": true
+    }
+   ]
+  },
+  "shares": {
+   "validator": {
+    "$jsonSchema": {
+     "bsonType": "object",
+     "required": [
+      "_id",
+      "share_id",
+      "kind",
+      "owner_principal_id",
+      "recipient_principal_id",
+      "access",
+      "identity_binding",
+      "target",
+      "state",
+      "created_at",
+      "pending_events"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "_id": {
+       "bsonType": "string",
+       "pattern": "^s_[0-9a-f]{32}$"
+      },
+      "share_id": {
+       "bsonType": "string",
+       "pattern": "^s_[0-9a-f]{32}$"
+      },
+      "kind": {
+       "enum": [
+        "file",
+        "folder"
+       ]
+      },
+      "ref_id": {
+       "bsonType": "string",
+       "pattern": "^f_[0-9a-f]{20}$"
+      },
+      "owner_principal_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "recipient_principal_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "access": {
+       "enum": [
+        "read"
+       ]
+      },
+      "identity_binding": {
+       "enum": [
+        "pinned_path",
+        "ref"
+       ]
+      },
+      "target": {
+       "bsonType": "object",
+       "required": [
+        "space_id",
+        "path",
+        "identity"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "space_id": {
+         "bsonType": "string",
+         "pattern": "^personal:[0-9a-f]{32}$"
+        },
+        "path": {
+         "bsonType": "object",
+         "required": [
+          "raw"
+         ],
+         "additionalProperties": false,
+         "properties": {
+          "raw": {
+           "bsonType": "string",
+           "pattern": "^[A-Za-z0-9_-]*$"
+          },
+          "text": {
+           "bsonType": "string"
+          }
+         }
+        },
+        "identity": {
+         "bsonType": "object",
+         "required": [
+          "fsid",
+          "handle_type",
+          "handle",
+          "inode"
+         ],
+         "additionalProperties": false,
+         "properties": {
+          "fsid": {
+           "bsonType": "string",
+           "pattern": "^[0-9a-f]+:[0-9a-f]+$"
+          },
+          "handle_type": {
+           "bsonType": [
+            "int",
+            "long"
+           ],
+           "minimum": 0
+          },
+          "handle": {
+           "bsonType": "string",
+           "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "inode": {
+           "bsonType": [
+            "int",
+            "long"
+           ],
+           "minimum": 0
+          }
+         }
+        }
+       }
+      },
+      "bound_identity": {
+       "bsonType": "object",
+       "required": [
+        "fsid",
+        "handle_type",
+        "handle",
+        "inode"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "fsid": {
+         "bsonType": "string",
+         "pattern": "^[0-9a-f]+:[0-9a-f]+$"
+        },
+        "handle_type": {
+         "bsonType": [
+          "int",
+          "long"
+         ],
+         "minimum": 0
+        },
+        "handle": {
+         "bsonType": "string",
+         "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "inode": {
+         "bsonType": [
+          "int",
+          "long"
+         ],
+         "minimum": 0
+        }
+       }
+      },
+      "state": {
+       "enum": [
+        "active",
+        "revoked",
+        "suspended"
+       ]
+      },
+      "suspended_reason": {
+       "enum": [
+        "target_trashed",
+        "target_identity_mismatch",
+        "owner_disabled"
+       ]
+      },
+      "created_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "created_by": {
+       "bsonType": "object",
+       "required": [
+        "kind"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "kind": {
+         "enum": [
+          "principal",
+          "operator",
+          "service"
+         ]
+        },
+        "principal_id": {
+         "bsonType": "string",
+         "pattern": "^[0-9a-f]{32}$"
+        },
+        "application": {
+         "bsonType": "string",
+         "pattern": "^[a-z][a-z0-9-]{1,31}$"
+        },
+        "name": {
+         "bsonType": "string",
+         "maxLength": 128
+        }
+       }
+      },
+      "revoked_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "revoked_by": {
+       "bsonType": "object",
+       "required": [
+        "kind"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "kind": {
+         "enum": [
+          "principal",
+          "operator",
+          "service"
+         ]
+        },
+        "principal_id": {
+         "bsonType": "string",
+         "pattern": "^[0-9a-f]{32}$"
+        },
+        "application": {
+         "bsonType": "string",
+         "pattern": "^[a-z][a-z0-9-]{1,31}$"
+        },
+        "name": {
+         "bsonType": "string",
+         "maxLength": 128
+        }
+       }
+      },
+      "pending_events": {
+       "bsonType": "array",
+       "items": {
+        "bsonType": "object",
+        "required": [
+         "event_id",
+         "type",
+         "occurred_at",
+         "source",
+         "principals"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "event_id": {
+          "bsonType": "string",
+          "pattern": "^e_[0-9a-f]{32}$"
+         },
+         "type": {
+          "enum": [
+           "project.member_added",
+           "project.member_removed",
+           "project.role_changed",
+           "project.archived",
+           "project.unarchived",
+           "share.created",
+           "share.revoked",
+           "share.suspended"
+          ]
+         },
+         "occurred_at": {
+          "bsonType": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+         },
+         "source": {
+          "enum": [
+           "storage"
+          ]
+         },
+         "actor": {
+          "bsonType": "object",
+          "required": [
+           "kind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "kind": {
+            "enum": [
+             "principal",
+             "operator",
+             "service"
+            ]
+           },
+           "principal_id": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]{32}$"
+           },
+           "application": {
+            "bsonType": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,31}$"
+           },
+           "name": {
+            "bsonType": "string",
+            "maxLength": 128
+           }
+          }
+         },
+         "principals": {
+          "bsonType": "array",
+          "items": {
+           "bsonType": "string",
+           "pattern": "^[0-9a-f]{32}$"
+          },
+          "uniqueItems": true
+         },
+         "subject": {
+          "bsonType": "object",
+          "additionalProperties": false,
+          "properties": {
+           "space_id": {
+            "bsonType": "string",
+            "pattern": "^(personal|project|generated|home):[0-9a-f]{32}$"
+           },
+           "project_id": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]{32}$"
+           },
+           "share_id": {
+            "bsonType": "string",
+            "pattern": "^s_[0-9a-f]{32}$"
+           }
+          }
+         },
+         "detail": {
+          "bsonType": "object"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "indexes": [
+    {
+     "name": "recipient_space_state",
+     "key": {
+      "recipient_principal_id": 1,
+      "target.space_id": 1,
+      "state": 1
+     }
+    },
+    {
+     "name": "owner_state",
+     "key": {
+      "owner_principal_id": 1,
+      "state": 1
+     }
+    },
+    {
+     "name": "one_active_per_target_recipient",
+     "key": {
+      "target.space_id": 1,
+      "target.path.raw": 1,
+      "recipient_principal_id": 1
+     },
+     "unique": true,
+     "partialFilterExpression": {
+      "state": "active"
+     }
+    },
+    {
+     "name": "pending",
+     "key": {
+      "pending_events.event_id": 1
+     },
+     "sparse": true
+    }
+   ]
+  },
+  "principal_status": {
+   "validator": {
+    "$jsonSchema": {
+     "bsonType": "object",
+     "required": [
+      "_id",
+      "principal_id",
+      "status",
+      "fetched_at",
+      "max_age_seconds",
+      "source"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "principal_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      },
+      "status": {
+       "enum": [
+        "active",
+        "disabled"
+       ]
+      },
+      "applications": {
+       "bsonType": "object",
+       "patternProperties": {
+        "^[a-z][a-z0-9-]{1,31}$": {
+         "bsonType": "array",
+         "items": {
+          "bsonType": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$"
+         }
+        }
+       },
+       "additionalProperties": false
+      },
+      "fetched_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "max_age_seconds": {
+       "bsonType": [
+        "int",
+        "long"
+       ],
+       "minimum": 1,
+       "maximum": 3600
+      },
+      "source": {
+       "enum": [
+        "identity-service",
+        "synthetic"
+       ]
+      }
+     }
+    }
+   },
+   "indexes": []
+  },
+  "outbox": {
+   "validator": {
+    "$jsonSchema": {
+     "bsonType": "object",
+     "required": [
+      "_id",
+      "seq",
+      "event",
+      "recorded_at"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "_id": {
+       "bsonType": "string",
+       "pattern": "^e_[0-9a-f]{32}$"
+      },
+      "seq": {
+       "bsonType": [
+        "int",
+        "long"
+       ],
+       "minimum": 1
+      },
+      "event": {
+       "bsonType": "object",
+       "required": [
+        "event_id",
+        "type",
+        "occurred_at",
+        "source",
+        "principals"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "event_id": {
+         "bsonType": "string",
+         "pattern": "^e_[0-9a-f]{32}$"
+        },
+        "type": {
+         "enum": [
+          "project.member_added",
+          "project.member_removed",
+          "project.role_changed",
+          "project.archived",
+          "project.unarchived",
+          "share.created",
+          "share.revoked",
+          "share.suspended"
+         ]
+        },
+        "occurred_at": {
+         "bsonType": "string",
+         "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+        },
+        "source": {
+         "enum": [
+          "storage"
+         ]
+        },
+        "actor": {
+         "bsonType": "object",
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false,
+         "properties": {
+          "kind": {
+           "enum": [
+            "principal",
+            "operator",
+            "service"
+           ]
+          },
+          "principal_id": {
+           "bsonType": "string",
+           "pattern": "^[0-9a-f]{32}$"
+          },
+          "application": {
+           "bsonType": "string",
+           "pattern": "^[a-z][a-z0-9-]{1,31}$"
+          },
+          "name": {
+           "bsonType": "string",
+           "maxLength": 128
+          }
+         }
+        },
+        "principals": {
+         "bsonType": "array",
+         "items": {
+          "bsonType": "string",
+          "pattern": "^[0-9a-f]{32}$"
+         },
+         "uniqueItems": true
+        },
+        "subject": {
+         "bsonType": "object",
+         "additionalProperties": false,
+         "properties": {
+          "space_id": {
+           "bsonType": "string",
+           "pattern": "^(personal|project|generated|home):[0-9a-f]{32}$"
+          },
+          "project_id": {
+           "bsonType": "string",
+           "pattern": "^[0-9a-f]{32}$"
+          },
+          "share_id": {
+           "bsonType": "string",
+           "pattern": "^s_[0-9a-f]{32}$"
+          }
+         }
+        },
+        "detail": {
+         "bsonType": "object"
+        }
+       }
+      },
+      "recorded_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      }
+     }
+    }
+   },
+   "indexes": [
+    {
+     "name": "seq_unique",
+     "key": {
+      "seq": 1
+     },
+     "unique": true
+    }
+   ]
+  }
+ }
+}

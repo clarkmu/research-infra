@@ -1,0 +1,12 @@
+{
+  "why": "a grant without ref_id must be a pinned_path grant with a target",
+  "instance": {
+    "share_id": "s_d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6",
+    "kind": "folder",
+    "owner_principal_id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "recipient_principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "access": "read",
+    "state": "active",
+    "created_at": "2026-12-10T12:00:00.000Z"
+  }
+}

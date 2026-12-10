@@ -7,9 +7,11 @@
     service.StorageService                   containment: threads, timeouts, probes
     StorageEngine (this module)              one entry point; every failure -> StorageError
 
-The engine makes **no authorization decision** (RI-3b puts the single ``access`` decision
-point in front of it) and provides **no stable file identity** (RI-3c). Its methods take a
-``Space`` and a relative path, which is all RI-3b's API needs to call after authorizing.
+The engine makes **no authorization decision**: RI-3b's single ``access`` decision point
+(``authz``) is in front of it, and narrows each authorized call with a ``Space`` carrying the
+space directory's recorded handle and, for shares, a pinned scope or an ``fs.Pin``
+expectation, all checked on the descriptors the operation uses. It provides **no durable
+file identity** (RI-3c).
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ _FS_CODES = {
     "read_only": "read_only_filesystem", "no_space": "insufficient_storage",
     "ownership_mismatch": "invalid_configuration", "permission_mismatch": "invalid_configuration",
     "identity_unavailable": "operation_failed",
+    "identity_changed": "identity_mismatch", "space_identity_changed": "invalid_configuration",
 }
 
 
@@ -159,8 +162,11 @@ class StorageEngine:
     def list_directory(self, space, path=b"") -> dict:
         return self._op(self.ops.list_directory, self._space(space), path)
 
-    def stat(self, space, path=b"", expect=None) -> dict:
-        return self._op(self.ops.stat, self._space(space), path, expect)
+    def stat(self, space, path=b"", expect=None, *, physical: bool = False) -> dict:
+        return self._op(self.ops.stat, self._space(space), path, expect, physical=physical)
+
+    def space_identity(self, space) -> dict:
+        return self._op(self.ops.space_identity, self._space(space))
 
     def open_reader(self, space, path, expect=None) -> FileReader:
         fd, meta = self._op(self.ops.open_read, self._space(space), path, expect)
