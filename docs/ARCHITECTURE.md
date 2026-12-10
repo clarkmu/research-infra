@@ -164,7 +164,7 @@ sequenceDiagram
   participant K as kernel
   participant C as research container
   H->>M: POST /v1/views {principal}
-  M->>K: tmpfs view, make-shared
+  M->>K: tmpfs view, make-shared (views root already private, §6.1)
   M->>S: GET mount-plan(principal)
   S-->>M: plan (grants_version, valid_until, entries)
   loop each entry
@@ -179,7 +179,7 @@ sequenceDiagram
   S->>S: outbox share.revoked (grants_version+1)
   S->>M: POST /principals/{pid}/reconcile
   M->>S: GET mount-plan
-  M->>K: lazy detach entry in view (propagates)
+  M->>K: unmount entry (retry EBUSY briefly), else lazy detach (both propagate)
   M->>K: scan holders (fds, cwd) in container
   alt holders remain past grace
     M-->>H: event mount.revocation_overdue
@@ -190,11 +190,43 @@ sequenceDiagram
 - Mounts are always attached with flags set on the detached tree before attach. Legacy `bind` followed by `remount` is forbidden: in spike P3 it left a propagated copy writable.
 - Docker local volumes are never used for delegated mounts: they ignore `nosymfollow` (spike S2).
 - **Fallback, demonstrated in spike D1–D5:** direct injection into the container mount namespace (`setns` + `move_mount`). It satisfies the same contract, but the helper must enter container namespaces.
-- The propagation model is not accepted until the real host-level test (milestone RI-2) passes. It has only been emulated (spike §15).
+- **Host status (RI-2 run 1, 2026-12-09):** propagation into running unprivileged containers is demonstrated on the real host, with the flags above, Python and R visibility within milliseconds and no restart. Acceptance still needs run 2 (concurrent write hammer, ATOMIC-1). Evidence and analysis: `docs/SPIKE-FINDINGS.md` §RI-2.
+
+### 6.1 Mount topology (as measured on the host in RI-2)
+
+```text
+HOST mount namespace (hostmount, dockerd, containerd, init)
+/  (shared:1)
+└── /run  (tmpfs, shared:5; ~20 processes of sandboxed systemd services, JupyterHub's included, have /run as master:5)
+    └── $RI_VIEWS_ROOT              tmpfs, attached then made PRIVATE   ← stops anything below from reaching those services
+        ├── views/<view_id>         tmpfs nosuid,nodev,noexec, SHARED (own peer group N)
+        │   ├── Personal            grant: clone of users/<pid>/personal, rw nosuid,nodev         shared:G1 (fresh group,
+        │   ├── Generated           grant: ro nosuid,nodev,nosymfollow,noexec                    shared:G2  never the source's)
+        │   ├── Projects/<name>     grant: rw|ro nosuid,nodev,nosymfollow                         ...
+        │   └── Shared/<owner>/<f>  grant: ro nosuid,nodev,nosymfollow
+        └── homes/<view_id>         grant: home, nosuid,nodev  (Docker binds it; flags kept, D-22)
+                │                                   ▲ the source mount (/, or the NAS NFS mount) is NOT a peer:
+                │                                   │ the clone is made MS_PRIVATE before attach, then attaching under
+                │                                   │ the shared view gives it a new group G whose only other members
+                ▼ docker bind, bind-propagation=rslave  are the container's slave copies
+RESEARCH CONTAINER mount namespace (uid = data uid, CapEff 0, no-new-privileges, --internal network)
+/research                 master:N   (slave of the view: receives grants and withdrawals, sends nothing back)
+/research/Personal ...    master:G1 ...
+/home/student             private bind of homes/<view_id>
+```
+
+Rules the host run added (RI-5 requirements, D-48 to D-52):
+- **The views root must be private, set after attaching it**, and verified before any view is created. Attaching under a shared parent such as `/run` makes a mount shared whatever propagation it had while detached, and copies it into every slave namespace of the parent (H-1). An empty copy of the root itself still appears in those namespaces. That is unavoidable without changing host propagation, which is not allowed.
+- Each grant is detached from the source's peer group (`MS_PRIVATE` before attach) and checked after attach: a new peer group, not the source's (H-2).
+- **A permission downgrade (rw→ro) is a replacement, never a modification.** Withdraw, then grant again ro, with the busy procedure of §7. A host-side `mount_setattr` on the live mount does not reach the container's copy (REVOKE-3).
+- An ordinary unmount is retried on `EBUSY` within a short budget, because path walks make a mount transiently busy. After that it falls back to the §7 procedure (lazy detach, holder scan).
+- The service never keeps descriptors into a view it is tearing down (H-3).
+- Mount identity is verified by handle or inode, never by the mountinfo `root` field, which is `/` for NFS (H-4).
+- Research containers join only `--internal` networks (`ENETUNREACH` to the NAS); ordinary bridges were refused by something not yet identified (Q-10).
 
 ## 7. Revocation as bounded staleness
 
-A lazy detach hides a path, but **it is not revocation**. Held directory file descriptors and working directories keep read and write access (spike R4, R5, C8). Revocation therefore has an explicit bound:
+A lazy detach hides a path, but **it is not revocation**. Held directory file descriptors and working directories keep read and write access (spike R4, R5, C8). RI-2 confirmed this on the host. After a lazy detach, held read and write fds, a cwd and an mmap kept working, and writes reached local and NAS storage until the holder released them or was killed. Killing one holder by its host pid, located through `NSpid`, left the container and its other processes running. Revocation therefore has an explicit bound:
 
 ```
 T_revoke ≤ T_detect + T_grace + T_enforce

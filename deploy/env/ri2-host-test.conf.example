@@ -1,0 +1,14 @@
+# RI-2 host propagation test (scripts/host-propagation-test/ri2_host_test.py). EXAMPLE.
+# Site values live only here and in the operator's copy (~/.config/research-infra/ri2-host-test.env).
+# The harness creates <RI2_NAS_MOUNT>/ri-acc-ri2/<run-id>/ only, and removes it afterwards.
+RI2_NAS_MOUNT=/mnt/nas/research
+RI2_NAS_SOURCE=10.10.50.2:/volume1/research
+RI2_NAS_ADDR=10.10.50.2
+# TCP ports probed from test containers (NFS, portmapper, mountd as seen in the client mount options)
+RI2_NAS_PORTS=2049,111,2195
+# Existing local images, used unmodified (the harness never pulls or builds)
+RI2_IMAGE=jupyterhub-student:dev
+RI2_SMALL_IMAGE=python:3.12-slim
+# Research data uid/gid (D-20 placeholder)
+RI2_DATA_UID=61990
+RI2_DATA_GID=61990

@@ -2,7 +2,7 @@
 
 ## State (2026-12-09)
 
-**RI-0, RI-1a, RI-1b and RI-1c are complete:** the independent development identity service runs with account administration, and it can be backed up, verified, restored into a new environment and upgraded with a rehearsed rollback. Nothing uses it yet.
+**RI-0, RI-1a, RI-1b and RI-1c are complete; RI-2 is in progress (one privileged run done, one pending):** the independent development identity service runs with account administration, and it can be backed up, verified, restored into a new environment and upgraded with a rehearsed rollback. Nothing uses it yet.
 
 - `identity/`: Keycloak 26.8.2 + PostgreSQL 17.12 (pinned digests, arm64), Compose project `ri-dev-identity`, `127.0.0.1:8480` only, state under the dev `RI_STATE_ROOT` (`~/.local/state/research-infra/dev/state`, D-29), realm `research` as code, two **synthetic** clients (`spark-chat-test`, `jupyterhub-test`, code + PKCE S256), admin-only immutable `principal_id`, eight synthetic accounts. Runbook: `identity/README.md`.
 - **RI-1b:** `identity/bin/research-admin` (account administration, JSON output, journaled), least-privilege client `research-admin` (D-35), relying-party authorization `clients/oidc_rp.py` replacing the Keycloak gate (D-34), explicit-only external linking (D-38), audit journal and event outbox under `$RI_STATE_ROOT/identity/` (D-36, D-40), realm migrations with `ri-identity configure` (D-37). The dev realm was migrated in place to realm version 2 and its eight RI-1a accounts reconciled (`adopt`), with unchanged Keycloak ids and `principal_id`s.
@@ -32,9 +32,20 @@
 - `identity/bin/ri-identity lifecycle-test --yes`: restart persistence without re-import, two deployments from empty state with identical realm fingerprint `96fbfbec…`, acceptance with memory sampling. Reports in `~/.local/state/research-infra/dev/state/reports/identity/`.
 - Keycloak 664 MiB idle / 655 MiB peak during tests; PostgreSQL 54 MiB; database 53 MB; images 475 MB + 303 MB (264 + 118 MB compressed); ~32 s to healthy from empty, ~24 s on restart.
 
+**RI-2 (in progress): host-level mount propagation.** The operator ran `scripts/host-propagation-test/ri2_host_test.py` once with sudo (run `ri2-20261210T010219Z-9e437f`). Evidence is in `~/code/agent-reports/research-infra/RI-2-evidence/`.
+- **Results:** 25 PASS, 4 FAIL, 2 ERROR, 4 INFO. Cleanup was verified, and the production snapshot before and after is identical.
+- **Demonstrated on the host:** propagation into running unprivileged containers with atomic class flags, no restarts, and Python, R and NumPy workloads on local disk and the NAS. The run also covered:
+  - isolation;
+  - symlink and race safety;
+  - busy-revocation semantics;
+  - D-22;
+  - an internal network with no route to the NAS.
+- **Findings:** H-1 to H-5, D-48 to D-52. The most important: a views root under `/run` must be made private **after** it is attached, or every grant also reaches the namespaces of sandboxed host services, JupyterHub's among them. Also, a rw→ro change must replace the mount, not modify it.
+- **Corrected for run 2:** five harness defects. AnnData is unverified (it is in no local image).
+
 ## Next
 
-**RI-2: the host-level propagation test** (`docs/ROADMAP.md`). It needs an operator with sudo, and it gates RI-5. Not started.
+**RI-2 run 2** (operator, one sudo command, in `codex-response.md` and `scripts/host-propagation-test/README.md`). It is needed for ATOMIC-1/2 (the concurrent write hammer during atomic ro grants, and P3 on the host), ENV-1/2, and the corrected SETUP-1, PROP-3, LIFE-3, REVOKE-2, NAS-1 and NAS-2 checks. After it: RI-2 acceptance, then RI-3a (not started).
 
 ## Decisions waiting for the operator
 
@@ -56,5 +67,6 @@ Earlier, still open (they block later milestones):
 - D-12 / Q-08: Generated Results single copy;
 - D-20: the data UID;
 - D-21: the persistent root location;
-- D-22: home flag retention (RI-2 verifies it);
+- D-22: home flag retention (mechanism verified on the host in RI-2; still proposed);
+- D-48 to D-52 (RI-2): views root private after attach, grant procedure, downgrade by replacement, EBUSY retry budget, `--internal` research networks; Q-24 (empty views-root copy in sandboxed services);
 - Q-15: scratch limit enforcement.

@@ -46,6 +46,21 @@ identity/bin/ri-identity --env <dest.env> restore <dir> --confirm-destination <d
 - Rollback of a Keycloak upgrade is a restore of the pre-upgrade backup into an environment running the previous image digest. The database is never downgraded in place.
 - Backups and checkpoints stay on this host until an off-host location is decided (Q-22); the dev backup root is on the same disk as the service.
 
+## Host propagation test (RI-2)
+
+Runbook: `scripts/host-propagation-test/README.md`. It is operator-run, with one `sudo` invocation of one fixed, hash-checked script and no sudoers change.
+- **Creates:** only run-scoped objects:
+  - `/run/ri-acc-ri2/<run>` (tmpfs views);
+  - `/var/tmp/ri-acc-ri2/<run>`;
+  - `<NAS mount>/ri-acc-ri2/<run>` (a few MB);
+  - labelled `ri-acc-ri2-*` containers;
+  - two labelled networks.
+- **Removes:** everything it created. It then verifies that no process's mountinfo mentions the run.
+- **Rollback:** `ri2_host_test.py cleanup --run-id <id>`. A reboot also clears the `/run` mounts.
+- **Run 1 (2026-12-09):** the production snapshot before and after was identical, and the host mount count was 85 before and after.
+
+Deployment consequence for RI-5 (D-48): the production views root, for example `/run/research-infra/views`, is a tmpfs made private after it is attached, and hostmount verifies that before serving. An empty copy of it appears in the namespaces of sandboxed systemd services (Q-24). Rollback of RI-5 stays "stop the unit, unmount the views root recursively".
+
 ## Rollback requirements for future integration (INT phases)
 
 Each item below must be in place, and verified, **before** the corresponding cutover. Verified means restored or exercised, not merely taken.

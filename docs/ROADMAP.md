@@ -84,7 +84,20 @@ Split into three small assignments.
 | Rollback | Disposable |
 | Exclusions | Production backups |
 
-## RI-2: Host-level mount propagation validation (operator-run, gate for RI-5)
+## RI-2: Host-level mount propagation validation (operator-run, gate for RI-5). **In progress: run 1 done (2026-12-09), run 2 pending**
+
+**Result notes (run 1, `ri2-20261210T010219Z-9e437f`):** 25 PASS, 4 FAIL, 2 ERROR, 4 INFO. Cleanup was verified and the production snapshot is unchanged.
+- **Demonstrated on the host:**
+  - propagation into running unprivileged containers (`rslave`);
+  - exact class flags, a ro share refusing all 17 write classes, and the D-22 home flags;
+  - Python, R and NumPy continuing with no restart; grant visibility within the mount syscall;
+  - personal isolation and the projects matrix on local disk and NAS; Generated Results as one physical file;
+  - symlink and race safety of the preparation; the busy-revocation semantics;
+  - container isolation, and the internal network having no route to the NAS;
+  - failing closed on a missing mount or a wrong identity.
+- **New findings:** H-1 (the views root must be made private after attach, D-48), downgrade by replacement (D-50), transient `EBUSY` (D-51) and NFS identity by handle (H-4).
+- **Not yet shown:** ATOMIC-1 (no writable window under a concurrent hammer), ATOMIC-2 (P3 on the host) and ENV-1/2. A harness error stopped them.
+- The four FAILs were three harness defects (LIFE-3, REVOKE-2, NAS-1) and finding H-1 (SETUP-1). Details are in `docs/SPIKE-FINDINGS.md` §RI-2.
 
 | | |
 |---|---|
@@ -154,7 +167,7 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 |---|---|
 | Scope | `hostmount/`: root host service (systemd unit, installation only with approval) on a Unix socket; views under `RI_VIEWS_ROOT`; derives home and scratch host paths from storage-config; attach with atomic flags; source handle check; container pinning by cgroup id and pidfd; mountinfo verification; reconciler (periodic plus poke); holder scan; escalation ladder (D-11); scratch creation, capacity checks, cleanup; reconciliation reports |
 | Dependencies | RI-4; **RI-2 PASS required for acceptance** |
-| Acceptance | Spike D1–D5, P1–P5, R1–R7, S1/S2, I1–I9, W2 against the real service in `ri-dev`; revocation within the documented bound with events disabled and with the service restarted mid-revocation; fail closed at `valid_until` when storage is stopped; a view is never created when the persistent root fails validation; scratch refused above the critical level |
+| Acceptance | Spike D1–D5, P1–P5, R1–R7, S1/S2, I1–I9, W2 and the RI-2 host tests (PROP-1..3, SHARE, REVOKE-1..3, ATOMIC, PATH, NAS-1) against the real service in `ri-dev`; views root private and verified (D-48); downgrade by replacement (D-50); EBUSY retry then escalation (D-51); revocation within the documented bound with events disabled and with the service restarted mid-revocation; fail closed at `valid_until` when storage is stopped; a view is never created when the persistent root fails validation; scratch refused above the critical level |
 | Security | Small codebase; no network; no Docker socket; validates every source with `O_NOFOLLOW`; refuses requests from unknown peers |
 | Rollback | Stop the unit; `umount -R` views; nothing else depends on it until integration |
 | Exclusions | JupyterHub spawner changes |
