@@ -174,7 +174,12 @@ class Policy:
         if space.kind in ("personal", "home", "generated") and space.owner == pid:
             record = self._record(space)
             if record is not None:
-                yield Grant("owner", "read" if space.kind == "generated" else "write", space, record)
+                # Generated Results (INT-1, the narrow RI-6 write path): the owner's own generated
+                # space is writable only through a client holding publish_generated (the application
+                # publishing that principal's computation outputs). Native mounts stay read-only.
+                level = "write" if space.kind != "generated" or "publish_generated" in actor.caller.capabilities \
+                    else "read"
+                yield Grant("owner", level, space, record)
             return
         if space.kind == "project":
             project = self.repo.get_project(space.owner)
@@ -240,7 +245,8 @@ def engine_target(grant: Grant, parts: tuple[bytes, ...], *, action: str,
     operation through a reference never reaches anything but the referenced object (or
     what is beneath a referenced directory)."""
     binding = layout.pin_of(grant.record["physical"]["identity"])
-    base = layout.Space(grant.space.kind, grant.space.owner, binding=binding)
+    publish = grant.space.kind == "generated" and grant.basis == "owner" and grant.level == "write"
+    base = layout.Space(grant.space.kind, grant.space.owner, binding=binding, publish=publish)
     if grant.basis == "share" and not (anchor is not None and grant.scope_kind == "folder"
                                        and anchor[0][:len(grant.scope)] == grant.scope and anchor[0] != grant.scope):
         scope, pin, scope_kind = grant.scope, grant.pin, grant.scope_kind
@@ -259,7 +265,7 @@ def engine_target(grant: Grant, parts: tuple[bytes, ...], *, action: str,
     if scope_kind == "file" or (parts == scope and action != "list"):
         if parts != scope:
             raise StorageError("not_found", "outside_reference")
-        parent = layout.Space(base.kind, base.owner, binding=binding, scope=scope[:-1])
+        parent = layout.Space(base.kind, base.owner, binding=binding, scope=scope[:-1], publish=publish)
         return parent, scope[-1], pin
-    view = layout.Space(base.kind, base.owner, binding=binding, scope=scope, scope_pin=pin)
+    view = layout.Space(base.kind, base.owner, binding=binding, scope=scope, scope_pin=pin, publish=publish)
     return view, fs.join(parts[len(scope):]), None

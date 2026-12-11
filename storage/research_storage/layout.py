@@ -72,6 +72,9 @@ class Space:
     binding: fs.Pin | None = field(default=None, compare=False)
     scope: tuple[bytes, ...] = field(default=(), compare=False)
     scope_pin: fs.Pin | None = field(default=None, compare=False)
+    # INT-1: an operation the policy authorized as a publication into the owner's own Generated
+    # space (publish_generated client). Never set from a request; only authz.engine_target sets it.
+    publish: bool = field(default=False, compare=False)
 
     def __post_init__(self):
         if self.kind not in KINDS:
@@ -110,8 +113,8 @@ class Space:
 
     @property
     def writable(self) -> bool:
-        """Generated Results are written by the service only (RI-6), never by file ops."""
-        return self.kind != "generated"
+        """Generated Results are written only by an authorized publication (``publish``)."""
+        return self.kind != "generated" or self.publish
 
 
 def provision_principal(anchor: fs.Anchor, principal_id: str, *, uid: int, gid: int) -> dict:

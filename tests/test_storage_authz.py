@@ -237,6 +237,24 @@ class PersonalHomeGenerated(Base):
         self.assertEqual(kinds, ["personal", "home", "generated"])
         self.assertNotIn(sp, [s["space_id"] for s in self.api.list_spaces(h.actor(BOB))["spaces"]])
 
+    def test_generated_results_published_only_by_publish_generated_client_into_own_space(self):
+        # INT-1: the application client with publish_generated writes the acting principal's own
+        # Generated space; never another principal's, and never without the capability.
+        h = self.h
+        publisher = authz.Caller("ri-test-app", APP, frozenset({"act_for_principals", "publish_generated"}),
+                                 os.geteuid())
+        alice, bob = self.api.actor(publisher, ALICE), self.api.actor(publisher, BOB)
+        sp = f"generated:{ALICE}"
+        self.api.operation(alice, sp, {"op": "mkdir", "path": fsp("conv/turn"), "parents": True})
+        self.api.create_file(alice, sp, b("conv/turn/result.csv"), [b"a,b\n1,2\n"])
+        self.assertEqual(h.read(ALICE, sp, "conv/turn/result.csv"), b"a,b\n1,2\n")
+        self.assertEqual(self.api.metadata(alice, sp, b("conv"))["access"], "write")
+        self.assertEqual(self.api.metadata(h.actor(ALICE), sp, b("conv"))["access"], "read")
+        self.assertEqual(code(h.put, ALICE, sp, "conv/turn/other.csv"), "read_only_space")
+        self.assertEqual(code(self.api.create_file, bob, sp, b("conv/x.csv"), [b"x"]), "not_found")
+        self.assertEqual(code(self.api.open_content, bob, sp, b("conv/turn/result.csv")), "not_found")
+        self.assertEqual(code(self.api.create_share, alice, sp, fsp("conv"), BOB, None), "access_denied")
+
     def test_provisioning_is_idempotent_and_bound(self):
         h = self.h
         first = self.api.provision(h.actor(ALICE))

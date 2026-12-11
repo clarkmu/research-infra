@@ -364,7 +364,7 @@ Actions: list, metadata, read (read actions); create, mkdir, rename, move/copy d
 | `personal:<pid>` | anyone else | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | — |
 | `home:<pid>` | owner | yes | yes | yes | yes | `access_denied` (never shareable) | — | — |
 | `home:<pid>` | anyone else | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | — | — |
-| `generated:<pid>` | owner | yes | `read_only_space` (written by infrastructure, RI-6) | yes | `read_only_space` | `access_denied` (publication is RI-6) | — | — |
+| `generated:<pid>` | owner | yes | `read_only_space`; write only through a `publish_generated` client acting for the owner (INT-1) | yes | `read_only_space` | `access_denied` (publication is RI-6) | — | — |
 | `generated:<pid>` | anyone else | `not_found` | `not_found` | `not_found` | `not_found` | `not_found` | — | — |
 | `project:<id>` | Owner | yes | yes | yes | yes | `access_denied` (membership is the sharing model) | — | yes |
 | `project:<id>` | Member | yes | yes | yes | yes | `access_denied` | — | `access_denied` |
