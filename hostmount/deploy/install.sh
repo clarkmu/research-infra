@@ -22,6 +22,7 @@ ETC=/etc/research-infra
 UNIT=/etc/systemd/system/ri-hostmount.service
 STATE=/var/lib/research-infra/hostmount
 PY=/usr/bin/python3
+GIT=(git -c "safe.directory=$REPO" -C "$REPO")   # the checkout belongs to the operator, not root
 die() { echo "install.sh: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run with sudo"
 cmd=${1:-}; shift || true
@@ -34,14 +35,14 @@ install)
     *) die "unknown option $1" ;; esac; done
   [ -f "$env_src" ] && [ -f "$token_src" ] || die "--env and --storage-token files are required"
   $PY -I -c 'import jsonschema' || die "python3-jsonschema is required"
-  rev=$(git -C "$REPO" rev-parse --short=12 HEAD)
-  [ -z "$(git -C "$REPO" status --porcelain -- hostmount storage/research_storage clients/storage_client.py scripts/validate_contracts.py contracts)" ] \
+  rev=$("${GIT[@]}" rev-parse --short=12 HEAD)
+  [ -z "$("${GIT[@]}" status --porcelain -- hostmount storage/research_storage clients/storage_client.py scripts/validate_contracts.py contracts)" ] \
     || die "uncommitted changes in the installed paths; commit first"
   rel=$BASE/releases/$rev
   if [ ! -d "$rel" ]; then
     mkdir -p "$BASE/releases"; chmod 0755 /usr/local/lib/research-infra "$BASE" "$BASE/releases"
     tmp=$(mktemp -d "$BASE/releases/.tmp.XXXXXX")
-    git -C "$REPO" archive "$rev" hostmount storage/research_storage clients/storage_client.py scripts/validate_contracts.py contracts \
+    "${GIT[@]}" archive "$rev" hostmount storage/research_storage clients/storage_client.py scripts/validate_contracts.py contracts \
       | tar -x -C "$tmp" --no-same-owner
     chown -R root:root "$tmp"; chmod -R u=rwX,go=rX "$tmp"; chmod 0755 "$tmp" "$tmp/hostmount/bin/ri-hostmount"
     mv -T "$tmp" "$rel"
