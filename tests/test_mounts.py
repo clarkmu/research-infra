@@ -286,6 +286,21 @@ class HostMountLogic(unittest.TestCase):
                 hm_server.prepare_socket_dir(d, 1000)
             self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
 
+    def test_mountpoint_directories_are_traversable_under_umask_0077(self):
+        # INT-1: Shared/<owner> was created 0700 under the unit's UMask, so the container's data uid
+        # could not reach folder shares. Created directories are 0755; existing ones are untouched.
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "Projects"), 0o700)
+            old = os.umask(0o077)
+            try:
+                os.close(HostMount._mountpoint(None, d, "Shared/owner/folder"))
+                os.close(HostMount._mountpoint(None, d, "Projects/p"))
+            finally:
+                os.umask(old)
+            for rel, mode in (("Shared", 0o755), ("Shared/owner", 0o755), ("Shared/owner/folder", 0o755),
+                              ("Projects", 0o700), ("Projects/p", 0o755)):
+                self.assertEqual(os.stat(os.path.join(d, rel)).st_mode & 0o777, mode, rel)
+
     def test_request_validation(self):
         class Core:
             def create_view(self, *a):

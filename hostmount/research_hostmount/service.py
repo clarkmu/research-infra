@@ -228,8 +228,18 @@ class HostMount:
                     raise ValueError("bad mountpoint")
                 try:
                     os.mkdir(part, 0o755, dir_fd=cur)
+                    created = True
                 except FileExistsError:
-                    pass
+                    created = False
+                if created:
+                    # The unit's UMask=0077 would leave it 0700 root, untraversable by the data uid in the
+                    # container (INT-1). Only a directory created here: an existing one may be a mounted
+                    # grant, whose source's permissions must never change.
+                    fd = k.openat2(cur, part, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, k.RESOLVE_SAFE)
+                    try:
+                        os.fchmod(fd, 0o755)
+                    finally:
+                        os.close(fd)
                 nxt = k.openat2(cur, part, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC, k.RESOLVE_SAFE)
                 os.close(cur)
                 cur = nxt
