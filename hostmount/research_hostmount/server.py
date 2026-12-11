@@ -350,6 +350,7 @@ def serve(env_file: str) -> int:
     clients = Clients(settings["clients"])
     sock_dir = os.path.dirname(settings["socket"])
     os.makedirs(sock_dir, mode=0o755, exist_ok=True)
+    prepare_socket_dir(sock_dir, settings["socket_gid"])
     try:
         os.unlink(settings["socket"])
     except FileNotFoundError:
@@ -407,6 +408,17 @@ def serve(env_file: str) -> int:
     server.server_close()
     log.info(json.dumps({"event": "stopped", "note": "views stay mounted; a restart recovers them"}))
     return 0
+
+
+def prepare_socket_dir(sock_dir: str, gid: int | None) -> None:
+    """The socket's own directory: root 0700, or root:<gid> 0750 when a group may connect (the
+    unit's UMask=0077 would otherwise leave it 0700 and RI_HOSTMOUNT_SOCKET_GID without effect).
+    Parent directories are not changed; a client container binds this directory itself."""
+    st = os.lstat(sock_dir)
+    if not os.path.isdir(sock_dir) or os.path.islink(sock_dir) or st.st_uid != 0:
+        raise cfg.ConfigError(f"{sock_dir} must be a root-owned directory")
+    os.chown(sock_dir, 0, 0 if gid is None else gid, follow_symlinks=False)
+    os.chmod(sock_dir, 0o700 if gid is None else 0o750)
 
 
 def teardown(env_file: str) -> int:

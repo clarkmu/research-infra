@@ -276,6 +276,16 @@ class HostMountLogic(unittest.TestCase):
             with self.assertRaises(Exception):
                 hm_server.settings_from_env(dict(base, **bad) if bad else {})
 
+    def test_socket_dir_must_be_root_owned(self):
+        # INT-1: the socket directory gets root:<gid> 0750 (UMask=0077 left it 0700); a directory
+        # that root does not own is refused rather than re-permissioned.
+        if os.geteuid() == 0:
+            self.skipTest("runs as an unprivileged user")
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(Exception):
+                hm_server.prepare_socket_dir(d, 1000)
+            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+
     def test_request_validation(self):
         class Core:
             def create_view(self, *a):
