@@ -34,7 +34,7 @@ from .metadata import (DATABASE, REFUSED_DATABASES, SCHEMA_VERSION, USER, Config
                        check_target, iso, now, parse_iso, read_password)
 
 COLLECTIONS_FILE = Path(__file__).resolve().parents[1] / "mongodb" / "collections.json"
-PENDING_COLLECTIONS = ("projects", "shares", "file_refs")
+PENDING_COLLECTIONS = ("projects", "shares", "file_refs", "trash")
 TRANSITIONS_KEPT = 20
 
 
@@ -80,6 +80,8 @@ class MongoRepository:
         self.file_refs = db.get_collection("file_refs", write_concern=wc)
         self.status = db.get_collection("principal_status", write_concern=wc)
         self.outbox = db.get_collection("outbox", write_concern=wc)
+        self.trash = db.get_collection("trash", write_concern=wc)
+        self.uploads = db.get_collection("uploads", write_concern=wc)
         self._seq_lock = threading.Lock()
         self._seq = None
         # (event document, seq) whose insert had an unknown outcome (RI-3c outbox fix): no
@@ -271,6 +273,67 @@ class MongoRepository:
             {"_id": share_id, "state": {"$in": list(from_states)}},
             {"$set": dict(set_fields), "$push": {"pending_events": {"$each": list(events)}}},
             return_document=ReturnDocument.AFTER)
+
+    @_guard
+    def refs_in_trash(self, trash_id):
+        return list(self.file_refs.find({"trash_id": trash_id}))
+
+    # -- trash (RI-3d) ---------------------------------------------------------------------------
+    @_guard
+    def insert_trash(self, doc):
+        self.trash.insert_one(doc)
+        return doc
+
+    @_guard
+    def get_trash(self, trash_id):
+        return self.trash.find_one({"_id": trash_id})
+
+    @_guard
+    def delete_trash(self, trash_id, state):
+        return self.trash.delete_one({"_id": trash_id, "state": state}).deleted_count == 1
+
+    @_guard
+    def cas_trash(self, trash_id, from_states, set_fields, events=(), unset=()):
+        """Atomically move a trash record from one of ``from_states`` (None when it is in none)."""
+        update = {"$set": dict(set_fields), "$push": {"pending_events": {"$each": list(events)}}}
+        if unset:
+            update["$unset"] = {k: "" for k in unset}
+        return self.trash.find_one_and_update({"_id": trash_id, "state": {"$in": list(from_states)}}, update,
+                                              return_document=ReturnDocument.AFTER)
+
+    @_guard
+    def trash_for_space(self, space_id, states, limit=1000):
+        return list(self.trash.find({"space_id": space_id, "state": {"$in": list(states)}})
+                    .sort("trashed_at", -1).limit(limit))
+
+    @_guard
+    def trash_in_states(self, states, limit=1000):
+        return list(self.trash.find({"state": {"$in": list(states)}}).limit(limit))
+
+    # -- uploads (RI-3d) -------------------------------------------------------------------------
+    @_guard
+    def insert_upload(self, doc):
+        self.uploads.insert_one(doc)
+        return doc
+
+    @_guard
+    def get_upload(self, upload_id):
+        return self.uploads.find_one({"_id": upload_id})
+
+    @_guard
+    def cas_upload(self, upload_id, expected, set_fields):
+        """Update if every field in ``expected`` still has that value (state, offset)."""
+        return self.uploads.find_one_and_update({"_id": upload_id, **expected}, {"$set": dict(set_fields)},
+                                                return_document=ReturnDocument.AFTER)
+
+    @_guard
+    def uploads_for(self, principal_id, states):
+        return list(self.uploads.find({"principal_id": principal_id, "state": {"$in": list(states)}})
+                    .sort("created_at", 1))
+
+    @_guard
+    def stale_uploads(self, states, before, limit=500):
+        return list(self.uploads.find({"state": {"$in": list(states)}, "updated_at": {"$lt": before}}).limit(limit))
 
     # -- principal status ----------------------------------------------------------------------
     @_guard

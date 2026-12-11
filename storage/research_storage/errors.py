@@ -83,6 +83,13 @@ CODES: dict[str, tuple[str, str | None, int | None]] = {
                             "the new item before it can be used again.", None),
     "reference_unverifiable": ("storage_unavailable",
                                "The item's location cannot be verified right now. Try again shortly.", None),
+    # RI-3d: trash and resumable uploads.
+    "trash_conflict": ("conflict", "An item already exists at the original location. Restore it under another "
+                       "name, or move the existing item first.", None),
+    "offset_mismatch": ("conflict", "The upload offset does not match. Resume from the recorded offset.", None),
+    "checksum_mismatch": ("conflict", "The uploaded data did not match its checksum. Send it again.", None),
+    "upload_incomplete": ("conflict", "The upload is not complete yet.", None),
+    "upload_gone": ("file_unavailable", "This upload was cancelled, expired or already finished.", 410),
 }
 
 # Errors that indicate the storage itself (not the requested object) failed. From Spark

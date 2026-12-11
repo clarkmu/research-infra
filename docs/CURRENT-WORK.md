@@ -1,8 +1,16 @@
 # Current work
 
-## State (2026-12-10)
+## State (2026-12-11)
 
-**RI-3c is complete (stable file identity and durable references), pending operator review.** No application is connected; RI-3d has not started.
+**RI-3d is complete (recoverable trash and resumable uploads), pending operator review.** RI-3c was accepted by the operator with its documented limitations. No application is connected. The operator's accelerated plan (D-83, `docs/ROADMAP.md`): storage functionality (done) → virtualized filesystem and host mount service → Spark Chat integration → JupyterHub integration.
+
+- **Trash** (`research_storage/lifecycle.py`, ARCHITECTURE §14, D-80): `POST /v1/trash`, `GET /v1/trash?space_id=`, `POST /v1/trash/{id}/restore`, `DELETE /v1/trash/{id}`. One no-replace rename into the space's trash area outside every space; journal `trash`; references become `trashed` and their shares `suspended`/`target_trashed` before the rename, so a trashed item is unreachable by path, reference and share. Restore never overwrites (`trash_conflict` or `keep_both`), recreates a missing folder, reactivates references, resumes `target_trashed` shares. Purge: space owner or project owner; references `missing`/`purged`. Crash recovery by the API's background task. No automatic purge (Q-34).
+- **Uploads** (D-81): `POST /v1/uploads`, `PATCH` (tus offsets, optional per-chunk SHA-256), `GET`, `/prefix` (Spark Chat's proof), `/complete` (re-authorized, `linkat`, never replaces), `DELETE`. Bytes staged in `users/<pid>/uploads/`, invisible until published; no size limit beyond free space; bounded memory; 7-day expiry.
+- **Schema 4 / API 0.4.0** (D-82): collections `trash`, `uploads`; contract `upload`; OpenAPI 48 operations; client helpers (`trash`, `restore`, `purge`, `upload_file` with resume).
+- **Dev:** schema 4 applied, `ri-dev-storage-api` on `ri-storage-api:0.4.0` (healthy; reconcile clean; 0.3.0 image kept).
+- **Evidence** (`~/code/agent-reports/research-infra/RI-3d-evidence/`): `scripts/test.sh` 286 tests OK (17 new); contracts 22 schemas, 105 examples, 48 operations; live `ri3d_acceptance.py` local 59/59 and NAS 59/59; production snapshot diff = the dev API container's new image only.
+
+**RI-3c (complete, accepted): stable file identity and durable references.**
 
 - **References:** `file_refs` (schema 3): a durable `ref_id` bound to one object's kernel handle in one space of one deployment, with last verified location, state (`active`, `suspended`, `missing`, `trashed` reserved), compare-and-set `version`, transitions and `ref.*` events (D-71). Created lazily; no inventory. `research_storage/refs.py`; routes `POST /v1/refs`, `GET /v1/refs/{id}`, `/entries`, `/metadata`, `/content`, `/operations` (copy), `/reconfirm` (OpenAPI 0.3.0).
 - **Resolution without privileges:** no `open_by_handle_at` and no `CAP_DAC_READ_SEARCH` (D-72; the capability reached files outside bind mounts on local ext4 and the NAS). A moved object is found by a bounded in-space search; negatives are confirmed twice; incomplete searches fail closed (`reference_unverifiable`).
@@ -87,11 +95,16 @@
 
 ## Next
 
-**Operator review of RI-3c**, then **RI-3d: centralized trash and uploads** (`docs/ROADMAP.md`; references gain the `trashed` state there). Application integration stays out of scope.
+**Operator review of RI-3d**, then the **virtualized filesystem and host mount service** (RI-4 + RI-5 combined, using the RI-2 mechanism). Spark Chat and JupyterHub integration follow, each only with explicit operator approval.
 
 ## Decisions waiting for the operator
 
-From RI-3c:
+From RI-3d:
+- D-80: trash model; restore resumes `target_trashed` shares automatically; purge by space or project owners only;
+- D-81: upload model (interrupted unchecksummed chunks keep received bytes; 7-day expiry; 64 open uploads per principal);
+- Q-34: trash retention (automatic purge, quotas).
+
+From RI-3c (accepted 2026-12-11; recorded for reference):
 - D-70: `pinned_path` retired, `identity-pinned` refused; the scoped discard procedure (dev: 0 grants);
 - D-71 / deviation 21: the reference model and states (no automatic `content_replaced`; owner re-confirmation instead);
 - D-72 / deviation 20: no `CAP_DAC_READ_SEARCH`; bounded in-space search (5 s / 20 000 directories / 500 000 entries);
@@ -111,7 +124,6 @@ From RI-3b:
 - D-68: bounded 2 s admission wait with 8 engine workers;
 - deviations 16–19 (contract extensions, OpenAPI 0.2.0, no `CAP_DAC_READ_SEARCH`, RI-3a module changes);
 - D-69 / Q-29: custom directories recorded as a future extension (group source and administration unplanned);
-- Q-30: 64 MiB single-request upload limit until RI-3d.
 
 From RI-3a:
 - D-57: dev data UID = operator UID 1000 (dev only; production D-20 still open);

@@ -37,7 +37,9 @@ TYPES = frozenset({"project.member_added", "project.member_removed", "project.ro
                    "project.unarchived", "share.created", "share.revoked", "share.suspended",
                    # RI-3c: references and the shares bound to them
                    "share.resumed", "ref.created", "ref.relocated", "ref.suspended", "ref.missing",
-                   "ref.reconfirmed"})
+                   "ref.reconfirmed",
+                   # RI-3d: the recoverable trash
+                   "item.trashed", "item.restored", "item.purged"})
 
 
 def new_event(event_type: str, *, actor: dict, principals, subject: dict, detail: dict | None = None) -> dict:

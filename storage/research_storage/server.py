@@ -28,7 +28,8 @@ Settings (environment; defaults are the container's paths):
   RI_STORAGE_API_STATUS_MAX_AGE   60 (seconds, 1..3600)
   RI_STORAGE_API_SHARING          ref | disabled (RI-3c; identity-pinned was retired, D-70)
   RI_STORAGE_API_REF_SEARCH_SECONDS 5 (bounded search for a moved object, 1..60)
-  RI_STORAGE_API_MAX_PUT_BYTES    67108864
+  RI_STORAGE_API_MAX_PUT_BYTES    67108864 (single-request PUT; larger files use resumable uploads)
+  RI_STORAGE_API_UPLOAD_EXPIRY_SECONDS 604800 (RI-3d: unfinished uploads untouched this long expire)
   RI_STORAGE_API_WORKERS          8 (concurrent storage operations)
   RI_STORAGE_API_TEST_FAULTS      acceptance only: relay_disabled
   RI_MONGODB_HOST / _PORT / _DATABASE / _USER / _PASSWORD_FILE
@@ -170,11 +171,12 @@ def settings_from_env(env: dict, environment: str) -> dict:
                   "max_put": int(get("RI_STORAGE_API_MAX_PUT_BYTES", str(64 << 20))),
                   "workers": int(get("RI_STORAGE_API_WORKERS", "8")),
                   "port": int(get("RI_MONGODB_PORT", "27017")),
-                  "ref_search": float(get("RI_STORAGE_API_REF_SEARCH_SECONDS", "5"))}
+                  "ref_search": float(get("RI_STORAGE_API_REF_SEARCH_SECONDS", "5")),
+                  "upload_expiry": float(get("RI_STORAGE_API_UPLOAD_EXPIRY_SECONDS", str(7 * 86400)))}
     except ValueError:
         raise cfg.ConfigError("numeric RI_STORAGE_API_* / RI_MONGODB_PORT expected") from None
     if not 1 <= values["max_age"] <= 3600 or not 1 <= values["workers"] <= 64 or values["max_put"] < 1 \
-            or not 1 <= values["ref_search"] <= 60:
+            or not 1 <= values["ref_search"] <= 60 or not 60 <= values["upload_expiry"] <= 90 * 86400:
         raise cfg.ConfigError("RI_STORAGE_API_* out of range")
     return {"socket": get("RI_STORAGE_API_SOCKET", "/run/ri-storage/api.sock"), "mode": modes[mode_text],
             "clients": get("RI_STORAGE_API_CLIENTS", "/etc/ri-storage/clients.json"),
@@ -244,18 +246,25 @@ def main() -> int:
     service = StorageApi(engine, repo, Policy(repo, statuses, storage_id), statuses, relay,
                          ApiSettings(storage_id=storage_id, environment=config["environment"],
                                      sharing=settings["sharing"], max_put_bytes=settings["max_put"],
-                                     ref_search_seconds=settings["ref_search"]),
+                                     ref_search_seconds=settings["ref_search"],
+                                     upload_expiry_seconds=settings["upload_expiry"]),
                          source=source)
     service.check_binding()
 
     def background():
-        last_binding = time.monotonic()
+        last_binding = last_maintenance = time.monotonic()
         while not stop.wait(2.0):
             try:
                 relay.sweep()
                 if time.monotonic() - last_binding > 30:
                     service.check_binding()
                     last_binding = time.monotonic()
+                if time.monotonic() - last_maintenance > 300:   # RI-3d: trash recovery, upload expiry
+                    last_maintenance = time.monotonic()
+                    report = service.maintenance()
+                    if report["trash"]["finished"] or report["trash"]["undone"] or report["trash"]["unresolved"] \
+                            or report["uploads"]["expired"] or report["uploads"]["failed"]:
+                        log.info(json.dumps({"event": "maintenance", **report}, default=str))
             except Exception as exc:  # noqa: BLE001 - logged; next tick retries
                 log.warning(json.dumps({"event": "background_deferred", "error": getattr(exc, "code", type(exc).__name__)}))
 

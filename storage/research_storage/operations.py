@@ -22,13 +22,16 @@ Guarantees:
 * **Destructive cleanup only in staging**: a failed or interrupted copy or create removes
   its own ``staging/op-*`` directory; nothing in a research tree is ever deleted.
 
-Not here (later milestones): authorization (RI-3b), stable file identity (RI-3c; the
-``expect`` parameter compares ``(st_dev, st_ino)`` only and is *not* a stable identity),
-trash and uploads (RI-3d).
+Not here: authorization (RI-3b, ``authz``) and references (RI-3c, ``refs``); the
+``expect`` parameter is either ``(st_dev, st_ino)`` (within one operation) or an ``fs.Pin``.
+RI-3d adds the trash areas and upload staging (infrastructure directories outside every
+space): ``trash``/``restore``/``purge`` move one object by rename and delete only inside a
+trash area; uploads are staged per principal and published with ``linkat``.
 """
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 import os
 import stat
@@ -49,6 +52,9 @@ from .errors import StorageError
 CHUNK = 4 << 20
 COPY_RANGE = 64 << 20
 STAGING_PREFIX = b"op-"
+# Spark Chat V2 storage/files.py (c07675bf): the upload prefix proof its web client computes.
+PREFIX_DOMAIN = b"spark-chat-upload-prefix-v1"
+SEGMENT_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -519,6 +525,290 @@ class Ops:
                 return {"status": "replaced", "path": fs.join(parts), "occupant": occupant, **stats}
             return {"status": "missing", "path": None, "occupant": occupant, **stats}
 
+    # ------------------------------------------------------------ trash (RI-3d) --
+    def _area(self, a: fs.Anchor, components: tuple[bytes, ...]) -> fs.Node:
+        return layout.area_dir(a, components, uid=self.ids.uid, gid=self.ids.gid)
+
+    def trash(self, a: fs.Anchor, space: layout.Space, path: object, trash_id: str, expect=None) -> dict:
+        """Move an item into ``<trash area>/<trash_id>/<name>`` (one no-replace rename on the
+        same filesystem: same object, no copy). Returns its metadata and physical identity."""
+        self._writable(space)
+        parts = split(path)
+        if not parts:
+            raise StorageError("invalid_path", "space root")
+        slot_name = fs.validate_component(trash_id)
+        with self._base(a, space) as base, self._dir(a, base, parts[:-1]) as parent, \
+                self._area(a, layout.trash_components(space)) as area:
+            try:
+                node = fs.walk(a, (parts[-1],), start=parent)
+            except fs.FsError as exc:
+                if exc.reason == "not_found":
+                    raise StorageError("not_found") from None
+                raise
+            with node:
+                if node.kind not in (fs.FILE, fs.DIRECTORY):
+                    raise StorageError("unsupported_item", node.info.detail)
+                if isinstance(expect, fs.Pin):
+                    fs.check_pin(node.fd, expect)
+                identity = layout.physical_identity(a, node)
+                meta = metadata(parts[-1], node.info)
+            slot = fs.create_directory(a, area, slot_name, uid=self.ids.uid, gid=self.ids.gid)
+            with slot:
+                try:
+                    fs.rename_noreplace(a, parent, parts[-1], meta["identity"], slot, parts[-1],
+                                        uid=self.ids.uid, gid=self.ids.gid)
+                except BaseException:
+                    try:
+                        fs.remove_empty_directory(a, area, slot_name, slot.info.identity)
+                    except Exception:  # noqa: BLE001 - an empty slot is harmless; purge removes it
+                        pass
+                    raise
+                fs.fsync_directory(a, slot)
+            fs.fsync_directory(a, parent)
+            fs.fsync_directory(a, area)
+        return {**meta, "physical_identity": identity}
+
+    def trash_probe(self, a: fs.Anchor, space: layout.Space, trash_id: str, name: bytes) -> dict | None:
+        """Metadata of the trashed item (None when its slot no longer holds it)."""
+        slot_name = fs.validate_component(trash_id)
+        with self._area(a, layout.trash_components(space)) as area:
+            if fs.inspect(a, area, slot_name) is None:
+                return None
+            with self._dir(a, area, (slot_name,)) as slot:
+                info = fs.inspect(a, slot, fs.validate_component(name))
+                return None if info is None else metadata(name, info)
+
+    def restore(self, a: fs.Anchor, space: layout.Space, trash_id: str, name: bytes, target_parts: tuple,
+                pin: fs.Pin, *, keep_both: bool) -> dict:
+        """Rename the trashed item back to ``target_parts`` (missing folders are recreated) under
+        its name, or under a free "name N" with ``keep_both``. Never replaces anything."""
+        self._writable(space)
+        slot_name = fs.validate_component(trash_id)
+        name = fs.validate_component(name)
+        for part in target_parts:
+            check_new_name(part)
+        with self._area(a, layout.trash_components(space)) as area, self._dir(a, area, (slot_name,)) as slot:
+            info = fs.inspect_pinned(a, slot, name, pin)
+            if info is None:
+                raise StorageError("not_found", "trashed_item_absent")
+            with self._base(a, space) as base:
+                target = self._ensure_dirs(a, base, target_parts)
+                with target:
+                    for _ in range(100):
+                        final = free_name(a, target, name, keep_both)
+                        try:
+                            fs.rename_noreplace(a, slot, name, info.identity, target, final,
+                                                uid=self.ids.uid, gid=self.ids.gid)
+                            break
+                        except fs.FsError as exc:
+                            if exc.reason != "exists" or not keep_both:
+                                raise
+                    else:
+                        raise StorageError("already_exists")
+                    fs.fsync_directory(a, target)
+            try:
+                fs.remove_empty_directory(a, area, slot_name, slot.info.identity)
+            except fs.FsError:
+                pass  # an empty or NFS-busy slot is left for purge; it holds nothing restorable
+        return {"path": fs.join(tuple(target_parts) + (final,)), "name": final}
+
+    def _ensure_dirs(self, a: fs.Anchor, base: fs.Node, parts: tuple) -> fs.Node:
+        current = fs.Node(base.fd, base.info, owned=False)
+        try:
+            for part in parts:
+                try:
+                    child = fs.create_directory(a, current, part, uid=self.ids.uid, gid=self.ids.gid)
+                except fs.FsError as exc:
+                    if exc.reason != "exists":
+                        raise
+                    child = self._dir(a, current, (part,))
+                current.close()
+                current = child
+        except BaseException:
+            current.close()
+            raise
+        return current
+
+    def purge(self, a: fs.Anchor, space: layout.Space, trash_id: str) -> dict:
+        """Permanently delete a trash slot (only ever inside a trash area)."""
+        slot_name = fs.validate_component(trash_id)
+        with self._area(a, layout.trash_components(space)) as area:
+            for delay in DISCARD_RETRY_DELAYS + (None,):
+                try:
+                    fs.remove_tree(a, area, slot_name)
+                    break
+                except fs.FsError as exc:
+                    if exc.reason != "not_empty" or delay is None:
+                        raise
+                    time.sleep(delay)
+            fs.fsync_directory(a, area)
+        return {"purged": True}
+
+    # ---------------------------------------------------------- uploads (RI-3d) --
+    def _open_upload(self, a: fs.Anchor, area: fs.Node, name: bytes, ident) -> int:
+        try:
+            fd = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NOCTTY, dir_fd=area.fd)
+        except FileNotFoundError:
+            raise StorageError("not_found", "staged_upload_absent") from None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise StorageError("concurrent_change", "staging_changed") from None
+            raise
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or [st.st_dev, st.st_ino] != list(ident):
+            os.close(fd)
+            raise StorageError("concurrent_change", "staging_changed")
+        return fd
+
+    def upload_create(self, a: fs.Anchor, principal_id: str, upload_id: str, length: int) -> list[int]:
+        """An empty staging file ``users/<pid>/uploads/<upload_id>``; refuses when the
+        filesystem cannot hold ``length`` more bytes. Returns its (st_dev, st_ino)."""
+        with self._area(a, layout.uploads_components(principal_id)) as area:
+            value = os.fstatvfs(a.fd)
+            if value.f_bavail * value.f_frsize < length:
+                raise StorageError("insufficient_storage")
+            fd, info = fs.create_file_for_write(a, area, fs.validate_component(upload_id))
+            os.close(fd)
+            fs.fsync_directory(a, area)
+            return [info.st.st_dev, info.st.st_ino]
+
+    def upload_write(self, a: fs.Anchor, principal_id: str, upload_id: str, ident, offset: int, source,
+                     limit: int, checksum: bytes | None) -> dict:
+        """Append a chunk at the acknowledged ``offset`` (bytes past it, never acknowledged,
+        are dropped first). Bounded memory: the source is written as it arrives. With a
+        ``checksum`` (SHA-256 of the chunk) the chunk is all or nothing; without one, a chunk
+        interrupted by the client keeps what arrived (tus) and reports ``interrupted``.
+        The new offset is durable (fsync) before it is returned."""
+        name = fs.validate_component(upload_id)
+        with self._area(a, layout.uploads_components(principal_id)) as area:
+            fd = self._open_upload(a, area, name, ident)
+            try:
+                size = os.fstat(fd).st_size
+                if size < offset:
+                    raise StorageError("concurrent_change", "staged upload shorter than recorded")
+                if size > offset:
+                    os.ftruncate(fd, offset)
+                hasher = hashlib.sha256() if checksum is not None else None
+                position, interrupted = offset, None
+                chunks = iter(lambda: source.read(CHUNK), b"") if hasattr(source, "read") else iter(source)
+                try:
+                    while True:
+                        try:
+                            chunk = next(chunks)
+                        except StopIteration:
+                            break
+                        except StorageError as exc:
+                            if exc.code == "payload_too_large":
+                                raise
+                            interrupted = exc
+                            break
+                        except Exception as exc:  # noqa: BLE001 - the client went away mid-chunk
+                            interrupted = exc
+                            break
+                        if not chunk:
+                            continue
+                        if position - offset + len(chunk) > limit:
+                            raise StorageError("payload_too_large", "beyond the upload length")
+                        if hasher is not None:
+                            hasher.update(chunk)
+                        view = memoryview(chunk)
+                        while view:
+                            written = os.pwrite(fd, view, position)
+                            view, position = view[written:], position + written
+                    if interrupted is None and hasher is not None and hasher.digest() != checksum:
+                        raise StorageError("checksum_mismatch")
+                    if interrupted is not None and hasher is not None:
+                        raise interrupted
+                except BaseException:
+                    os.ftruncate(fd, offset)  # nothing of this chunk is kept
+                    os.fsync(fd)
+                    raise
+                os.fsync(fd)
+                return {"offset": position, "interrupted": interrupted}
+            finally:
+                os.close(fd)
+
+    def upload_prefix(self, a: fs.Anchor, principal_id: str, upload_id: str, ident, offset: int,
+                      segment: int = SEGMENT_BYTES) -> dict:
+        """Spark Chat's prefix proof over the staged bytes [0, offset): a SHA-256 chain over
+        32 MiB segments plus the SHA-256 of the incomplete tail. A client re-selecting a file
+        after a reload proves it is the same file before sending more bytes."""
+        with self._area(a, layout.uploads_components(principal_id)) as area:
+            fd = self._open_upload(a, area, fs.validate_component(upload_id), ident)
+            try:
+                if os.fstat(fd).st_size < offset:
+                    raise StorageError("concurrent_change", "staged upload shorter than recorded")
+                chain = hashlib.sha256(PREFIX_DOMAIN).digest()
+                complete = offset // segment
+                for index in range(complete):
+                    chain = hashlib.sha256(chain + _digest(fd, index * segment, (index + 1) * segment)).digest()
+                return {"prefix_chain": chain.hex(), "tail_sha256": _digest(fd, complete * segment, offset).hex()}
+            finally:
+                os.close(fd)
+
+    def upload_publish(self, a: fs.Anchor, principal_id: str, upload_id: str, ident, length: int,
+                       space: layout.Space, directory: object, name: object, *, keep_both: bool,
+                       sha256: str | None = None) -> dict:
+        """Give the complete staged file its name in ``directory`` (``linkat``: never
+        replaces), then drop the staging name. Idempotent: after a crash the staged inode is
+        recognized in the destination by its identity and only the cleanup is finished."""
+        self._writable(space)
+        parts, wanted = split(directory), check_new_name(name)
+        staged_name = fs.validate_component(upload_id)
+        with self._area(a, layout.uploads_components(principal_id)) as area, self._base(a, space) as base, \
+                self._dir(a, base, parts) as target:
+            st = fs.raw_identity(a, area, staged_name)
+            placed = _find_identity(a, target, ident) if st is None or st.st_nlink > 1 else None
+            if st is None:
+                if placed is None:
+                    raise StorageError("not_found", "staged_upload_absent")
+                return {"path": fs.join(parts + (placed,)), "name": placed}
+            if [st.st_dev, st.st_ino] != list(ident) or not stat.S_ISREG(st.st_mode):
+                raise StorageError("concurrent_change", "staging_changed")
+            if st.st_size != length:
+                raise StorageError("upload_incomplete")
+            if placed is None:
+                if sha256 is not None:
+                    fd = self._open_upload(a, area, staged_name, ident)
+                    try:
+                        if _digest(fd, 0, length).hex() != sha256:
+                            raise StorageError("checksum_mismatch", "whole-file sha256")
+                    finally:
+                        os.close(fd)
+                for _ in range(100):
+                    final = free_name(a, target, wanted, keep_both)
+                    try:
+                        fs.link_noreplace(area, staged_name, target, final)
+                        placed = final
+                        break
+                    except fs.FsError as exc:
+                        if exc.reason != "exists" or not keep_both:
+                            raise
+                else:
+                    raise StorageError("already_exists")
+                fs.fsync_directory(a, target)
+            fs.remove_entry(a, area, staged_name, tuple(ident))
+            fs.fsync_directory(a, area)
+        return {"path": fs.join(parts + (placed,)), "name": placed}
+
+    def upload_remove(self, a: fs.Anchor, principal_id: str, upload_id: str, ident=None) -> bool:
+        """Delete a staged upload (cancel, expiry). Only a regular file of that name, and only
+        while it is the recorded inode when one is recorded."""
+        name = fs.validate_component(upload_id)
+        with self._area(a, layout.uploads_components(principal_id)) as area:
+            st = fs.raw_identity(a, area, name)
+            if st is None or not stat.S_ISREG(st.st_mode):
+                return False
+            if ident is not None and [st.st_dev, st.st_ino] != list(ident):
+                raise StorageError("concurrent_change", "staging_changed")
+            removed = fs.remove_entry(a, area, name, (st.st_dev, st.st_ino))
+            fs.fsync_directory(a, area)
+            return removed
+
+    def upload_names(self, a: fs.Anchor, principal_id: str) -> list[bytes]:
+        with self._area(a, layout.uploads_components(principal_id)) as area:
+            return fs.list_names(a, area)
+
     # ------------------------------------------------------------- staging --
     def sweep_staging(self, a: fs.Anchor, older_than_seconds: float) -> dict:
         """Remove operation directories left by an interrupted process (staging only)."""
@@ -545,6 +835,46 @@ class Ops:
 
 
 # ------------------------------------------------------------- byte moving --
+
+def numbered(name: bytes, n: int) -> bytes:
+    """Spark Chat's Finder-style keep-both name: "name 2.ext"."""
+    stem, dot, suffix = name.rpartition(b".")
+    if not dot or not stem:
+        return name + b" %d" % n
+    return stem + b" %d." % n + suffix
+
+
+def free_name(a: fs.Anchor, directory: fs.Node, name: bytes, keep_both: bool) -> bytes:
+    if fs.raw_identity(a, directory, name) is None:
+        return name
+    if not keep_both:
+        raise StorageError("already_exists")
+    for n in range(2, 10_000):
+        candidate = numbered(name, n)
+        if len(candidate) <= 255 and fs.raw_identity(a, directory, candidate) is None:
+            return candidate
+    raise StorageError("already_exists")
+
+
+def _find_identity(a: fs.Anchor, directory: fs.Node, ident) -> bytes | None:
+    """The name in ``directory`` (one listing, not recursive) that holds inode ``ident``."""
+    for name in fs.list_names(a, directory):
+        st = fs.raw_identity(a, directory, name)
+        if st is not None and [st.st_dev, st.st_ino] == list(ident):
+            return name
+    return None
+
+
+def _digest(fd: int, start: int, end: int) -> bytes:
+    hasher, position = hashlib.sha256(), start
+    while position < end:
+        data = os.pread(fd, min(CHUNK, end - position), position)
+        if not data:
+            raise StorageError("concurrent_change", "staged upload shorter than expected")
+        hasher.update(data)
+        position += len(data)
+    return hasher.digest()
+
 
 def _write_all(fd: int, data) -> None:
     view = memoryview(data)

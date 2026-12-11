@@ -1,0 +1,12 @@
+{
+  "trash_id": "t_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "space_id": "personal:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "original_path": {"raw": "ZG9jcy9yZXBvcnQudHh0", "text": "docs/report.txt"},
+  "kind": "file",
+  "identity": {"fsid": "803:2", "handle_type": 1, "handle": "AQIDBAUGBwg", "inode": 4242},
+  "size_bytes": 2048,
+  "state": "trashed",
+  "trashed_at": "2026-12-11T10:00:00Z",
+  "trashed_by": {"kind": "principal", "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "application": "spark-chat"},
+  "affected_refs": ["f_0b0b0b0b0b0b0b0b0b0b"]
+}

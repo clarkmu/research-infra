@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.research-infra.invalid/schemas/file-ref.schema.json",
   "title": "File or directory reference",
-  "description": "A durable logical identifier for one physical file or directory inside one space (RI-3c, D-71). Created lazily when something must refer to an object durably (a share; later attachments and provenance). Authoritative (research_storage.file_refs) for the reference's binding and state only; NEVER for existence, name or position, which the filesystem owns. identity is the object's kernel handle (name_to_handle_at) with fsid and inode as corroboration: never a path, name, inode or hash alone. last_path is the last VERIFIED location, a cache. Resolution (contracts/README.md \u00a7Reference resolution): open last_path without following links and compare the handle on that descriptor; otherwise search the space (only the space) by inode and handle; found elsewhere: relocated (last_path updated, ref.relocated); gone and another object of the same kind at last_path: suspended/identity_mismatch; gone: missing/not_found; moved to another space through the API: missing/moved_out; search incomplete: no change, request fails closed (reference_unverifiable). Non-active states are sticky: only the owner's explicit re-confirmation (POST /v1/refs/{ref_id}/reconfirm) binds the reference to the object now at its location. trashed is reserved for RI-3d. Recipients of a share see the reference without transitions and created_by.",
+  "description": "A durable logical identifier for one physical file or directory inside one space (RI-3c, D-71). Created lazily when something must refer to an object durably (a share; later attachments and provenance). Authoritative (research_storage.file_refs) for the reference's binding and state only; NEVER for existence, name or position, which the filesystem owns. identity is the object's kernel handle (name_to_handle_at) with fsid and inode as corroboration: never a path, name, inode or hash alone. last_path is the last VERIFIED location, a cache. Resolution (contracts/README.md §Reference resolution): open last_path without following links and compare the handle on that descriptor; otherwise search the space (only the space) by inode and handle; found elsewhere: relocated (last_path updated, ref.relocated); gone and another object of the same kind at last_path: suspended/identity_mismatch; gone: missing/not_found; moved to another space through the API: missing/moved_out; search incomplete: no change, request fails closed (reference_unverifiable). Non-active states are sticky: only the owner's explicit re-confirmation (POST /v1/refs/{ref_id}/reconfirm) binds the reference to the object now at its location. trashed (RI-3d): the object is in the trash; it grants nothing until restored. Recipients of a share see the reference without transitions and created_by.",
   "type": "object",
   "required": [
     "ref_id",
@@ -46,14 +46,16 @@
         "suspended",
         "missing",
         "trashed"
-      ]
+      ],
+      "description": "active; suspended (replaced); missing (gone from the space); trashed (RI-3d: the object, or a folder above it, is in the trash; trash_id names the trash record; restore makes the reference active again at the restored location, purge makes it missing/purged)."
     },
     "state_reason": {
-      "description": "suspended: identity_mismatch (replaced: another object of the same kind at the location). missing: not_found (deleted or moved out of the space natively), moved_out (moved to another space through the API).",
+      "description": "suspended: identity_mismatch (replaced: another object of the same kind at the location). missing: not_found (deleted or moved out of the space natively), moved_out (moved to another space through the API). purged: the item was deleted permanently from the trash (RI-3d).",
       "enum": [
         "identity_mismatch",
         "not_found",
-        "moved_out"
+        "moved_out",
+        "purged"
       ]
     },
     "version": {
@@ -85,7 +87,9 @@
               "relocated",
               "suspended",
               "missing",
-              "reconfirmed"
+              "reconfirmed",
+              "trashed",
+              "restored"
             ]
           },
           "via": {
@@ -93,7 +97,8 @@
               "api",
               "resolution",
               "owner",
-              "reconcile"
+              "reconcile",
+              "trash"
             ]
           },
           "from_path": {
@@ -185,7 +190,8 @@
           "state_reason": {
             "enum": [
               "not_found",
-              "moved_out"
+              "moved_out",
+              "purged"
             ]
           }
         }

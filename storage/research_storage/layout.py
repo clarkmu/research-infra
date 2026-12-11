@@ -209,6 +209,33 @@ def pin_of(identity: dict) -> fs.Pin:
     return fs.Pin(identity["handle_type"], raw)
 
 
+def trash_components(space: Space) -> tuple[bytes, ...]:
+    """RI-3d: the trash area of a space (outside every space tree, never mounted). A
+    principal's Personal and home share ``users/<pid>/trash``; a project has its own."""
+    oid = space.owner.encode("ascii")
+    if space.kind in ("personal", "home"):
+        return (USERS, oid, TRASH)
+    if space.kind == "project":
+        return (PROJECTS, oid, TRASH)
+    raise LayoutError("this space has no trash")
+
+
+def uploads_components(principal_id: str) -> tuple[bytes, ...]:
+    """RI-3d: the principal's resumable-upload staging area (never visible in a space)."""
+    return (USERS, check_id(principal_id, "principal_id"), UPLOADS)
+
+
+def area_dir(anchor: fs.Anchor, components: tuple[bytes, ...], *, uid: int, gid: int) -> fs.Node:
+    """An infrastructure area (trash, uploads), validated as provisioned (never created)."""
+    node = fs.walk(anchor, components)
+    try:
+        fs.validate_owned_directory(node.info, uid=uid, gid=gid)
+    except BaseException:
+        node.close()
+        raise
+    return node
+
+
 def staging_dir(anchor: fs.Anchor, *, uid: int, gid: int) -> fs.Node:
     node = fs.walk(anchor, (STAGING,))
     try:

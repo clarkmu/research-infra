@@ -51,7 +51,7 @@ import stat
 from datetime import datetime, timezone
 from typing import Iterable, Protocol
 
-SCHEMA_VERSION = 3  # deployment.schema_version once storage/mongodb/collections.json is applied
+SCHEMA_VERSION = 4  # deployment.schema_version once storage/mongodb/collections.json is applied
 DATABASE = "research_storage"
 USER = "ri_storage"
 # Existing applications' databases and MongoDB's own: never used, whatever the configuration says.

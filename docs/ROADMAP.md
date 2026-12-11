@@ -2,9 +2,16 @@
 
 Each milestone is one assignment that can be completed and validated on its own.
 
-**Order.** The next milestone is the identity service (RI-1), as directed. No technical dependency forces another order: storage and mount work use synthetic principal ids and need nothing from Keycloak until RI-8.
+**Accelerated plan (operator directive, 2026-12-11; D-83).** Simplify, conserve effort and reach a working integrated deployment. Remaining work, in order:
 
-**Gate.** RI-2, the real host-level propagation test, must pass **before RI-5 (host mount service) can be accepted**. It needs an operator with sudo, so it can run in parallel with RI-1 and RI-3.
+1. **Finish essential storage functionality:** RI-3d, trash and resumable uploads. **Done (2026-12-11).**
+2. **Virtualized filesystem and host mount service** with the mechanism RI-2 validated: mount plans (RI-4) and the host mount service (RI-5), as one assignment.
+3. **Integrate Spark Chat** (INT-1, INT-3).
+4. **Integrate JupyterHub and verify interoperability** (RI-7, INT-2, INT-4; the RI-8 end-to-end checks as needed).
+
+Application integration (steps 3 and 4) starts only with explicit operator approval of each phase. RI-6 (Generated Results), RI-8 and RI-9 are folded into those steps where they are needed, not run as separate comprehensive milestones. Earlier ordering text below is kept for the record.
+
+**Gate.** RI-2 passed (operator runs, 2026-12-10); the host mount service builds on its mechanism.
 
 ## Rules for every milestone
 
@@ -160,25 +167,31 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 | Rollback | Disposable |
 | Exclusions | Mount plans, references, trash |
 
-### RI-3c: Stable file identity
+### RI-3c: Stable file identity. **Done, accepted by the operator (2026-12-11)**
 
 | | |
 |---|---|
-| Status | **Implemented (2026-12-10)**, pending operator review; NAS client remount verified by the operator run (Q-11: reboot and firmware remain). Resolver without `CAP_DAC_READ_SEARCH` (D-72); identity compared on the handle's object part (D-73); `pinned_path` retired (D-70). ARCHITECTURE §13 |
+| Status | **Implemented (2026-12-10)**, accepted with its documented limitations (2026-12-11); NAS client remount verified by the operator run (Q-11: reboot and firmware remain). Resolver without `CAP_DAC_READ_SEARCH` (D-72); identity compared on the handle's object part (D-73); `pinned_path` retired (D-70). ARCHITECTURE §13 |
 | Scope (as assigned) | Handle-bound references and file shares; resolver with `CAP_DAC_READ_SEARCH` (service container only); transitions; `ref.identity_mismatch` events. From RI-3b: `identity_binding: ref` share grants beside `pinned_path` (D-64), created from `ref_id`; decide migration or removal of development `pinned_path` grants (Q-27); rename-following for shared folders and files, through the same `Policy` share source and `engine_target`, never a second decision point; share suspension and re-confirmation through ref transitions; enable sharing in production only with `ref` grants |
 | Acceptance | Spike F1–F8 regressions: F2, F3, F8 now **deny**; F7 repaired; handles verified stable across a NAS client remount (Q-11); RI-3b's rename, replacement and concurrent-modification share tests re-run with `ref` grants (rename followed, replacement denied) |
 | Security | The capability is confined to the storage container; containers lack it (I4 re-run) |
 | Exclusions | Periodic scanner beyond marking |
 
-### RI-3d: Centralized trash and uploads
+### RI-3d: Centralized trash and uploads. **Done (2026-12-11)**, pending operator review
+
+**Result notes.**
+- `storage/research_storage/lifecycle.py` (trash journal, restore, purge, crash recovery; resumable uploads), trash and upload operations in `operations.py`; OpenAPI 0.4.0 (8 new operations), contract `upload`; `research_storage` schema 4 (`trash`, `uploads`); image `ri-storage-api:0.4.0`; client helpers; dev upgraded (D-80 to D-82).
+- Spark Chat reuse: its trash journal and restore semantics and its tus upload staging, prefix proof and link publication.
+- Offline: 17 new tests (`tests/test_storage_trash_uploads.py`); suite 286 tests OK.
+- Live `storage/scripts/ri3d_acceptance.py`: local 59/59 and NAS 59/59 checks pass (trash workflows and refusals; references and shares across trash, restore and purge; 160 MiB local / 96 MiB NAS uploads in checksummed chunks; an upload interrupted mid-chunk and resumed across an API restart; conflicts; cancellation; reconcile clean).
 
 | | |
 |---|---|
 | Scope | Trash journal and physical trash outside mounted directories; restore never overwrites; purge; tus uploads staged under the persistent root |
-| Acceptance | C5, C8, C9 behaviours documented; trash and restore across both modes; references follow trash and restore |
-| Exclusions | Jupyter integration (RI-7) |
+| Acceptance | Trash and restore in both modes; references and shares follow trash and restore; resumable uploads with interruption, conflicts and isolation of incomplete uploads |
+| Exclusions | Jupyter integration (RI-7); automatic purge and quotas (Q-34) |
 
-## RI-4: Mount planning and events
+## RI-4: Mount planning and events (combined with RI-5 under the accelerated plan)
 
 | | |
 |---|---|

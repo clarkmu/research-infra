@@ -1,0 +1,21 @@
+{
+  "why": "The staging location is infrastructure-internal: never in a contract document, and never a host path.",
+  "instance": {
+    "upload_id": "u_0123456789abcdef0123456789abcdef",
+    "principal_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "space_id": "personal:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "directory": {
+      "raw": ""
+    },
+    "name": {
+      "raw": "eA"
+    },
+    "length": 1,
+    "offset": 0,
+    "state": "uploading",
+    "on_conflict": "fail",
+    "staging": "/srv/research/users/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/uploads/u_0123456789abcdef0123456789abcdef",
+    "created_at": "2026-12-11T09:00:00Z",
+    "updated_at": "2026-12-11T09:00:00Z"
+  }
+}

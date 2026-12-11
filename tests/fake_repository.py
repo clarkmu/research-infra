@@ -18,6 +18,7 @@ class FakeRepository:
         self.deployment_doc = {"_id": "deployment", "storage_id": storage_id, "schema_version": SCHEMA_VERSION}
         self.spaces, self.projects, self.shares, self.status, self.outbox = {}, {}, {}, {}, {}
         self.refs = {}
+        self.trash, self.uploads = {}, {}
         self.seq = 0
         self.fail_after_cas = False  # simulate a crash after the change, before the relay
 
@@ -189,6 +190,88 @@ class FakeRepository:
             doc["pending_events"].extend(self._c(events))
             return self._c(doc)
 
+    def refs_in_trash(self, trash_id):
+        self._check()
+        with self.lock:
+            return [self._c(r) for r in self.refs.values() if r.get("trash_id") == trash_id]
+
+    # trash (RI-3d)
+    def insert_trash(self, doc):
+        self._check()
+        with self.lock:
+            if doc["_id"] in self.trash:
+                raise StorageError("concurrent_change", "duplicate trash id")
+            self.trash[doc["_id"]] = self._c(doc)
+            return self._c(doc)
+
+    def get_trash(self, trash_id):
+        self._check()
+        with self.lock:
+            return self._c(self.trash.get(trash_id))
+
+    def delete_trash(self, trash_id, state):
+        self._check()
+        with self.lock:
+            if trash_id in self.trash and self.trash[trash_id]["state"] == state:
+                del self.trash[trash_id]
+                return True
+            return False
+
+    def cas_trash(self, trash_id, from_states, set_fields, events=(), unset=()):
+        self._check()
+        with self.lock:
+            doc = self.trash.get(trash_id)
+            if doc is None or doc["state"] not in from_states:
+                return None
+            doc.update(self._c(set_fields))
+            for key in unset:
+                doc.pop(key, None)
+            doc["pending_events"].extend(self._c(list(events)))
+            return self._c(doc)
+
+    def trash_for_space(self, space_id, states, limit=1000):
+        self._check()
+        with self.lock:
+            rows = [d for d in self.trash.values() if d["space_id"] == space_id and d["state"] in states]
+            return [self._c(d) for d in sorted(rows, key=lambda d: d["trashed_at"], reverse=True)[:limit]]
+
+    def trash_in_states(self, states, limit=1000):
+        self._check()
+        with self.lock:
+            return [self._c(d) for d in self.trash.values() if d["state"] in states][:limit]
+
+    # uploads (RI-3d)
+    def insert_upload(self, doc):
+        self._check()
+        with self.lock:
+            self.uploads[doc["_id"]] = self._c(doc)
+            return self._c(doc)
+
+    def get_upload(self, upload_id):
+        self._check()
+        with self.lock:
+            return self._c(self.uploads.get(upload_id))
+
+    def cas_upload(self, upload_id, expected, set_fields):
+        self._check()
+        with self.lock:
+            doc = self.uploads.get(upload_id)
+            if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+                return None
+            doc.update(self._c(set_fields))
+            return self._c(doc)
+
+    def uploads_for(self, principal_id, states):
+        self._check()
+        with self.lock:
+            rows = [d for d in self.uploads.values() if d["principal_id"] == principal_id and d["state"] in states]
+            return [self._c(d) for d in sorted(rows, key=lambda d: d["created_at"])]
+
+    def stale_uploads(self, states, before, limit=500):
+        self._check()
+        with self.lock:
+            return [self._c(d) for d in self.uploads.values() if d["state"] in states and d["updated_at"] < before][:limit]
+
     def get_status(self, principal_id):
         self._check()
         with self.lock:
@@ -205,12 +288,12 @@ class FakeRepository:
             return self.status.pop(principal_id, None) is not None
 
     def _coll(self, name):
-        return {"projects": self.projects, "shares": self.shares, "file_refs": self.refs}[name]
+        return {"projects": self.projects, "shares": self.shares, "file_refs": self.refs, "trash": self.trash}[name]
 
     def docs_with_pending(self, limit):
         self._check()
         with self.lock:
-            return [(n, k) for n in ("projects", "shares", "file_refs") for k, d in self._coll(n).items()
+            return [(n, k) for n in ("projects", "shares", "file_refs", "trash") for k, d in self._coll(n).items()
                     if d["pending_events"]][:limit]
 
     def pending_events(self, collection, doc_id):
@@ -244,7 +327,7 @@ class FakeRepository:
     def pending_summary(self):
         self._check()
         with self.lock:
-            events = [e for n in ("projects", "shares", "file_refs") for d in self._coll(n).values()
+            events = [e for n in ("projects", "shares", "file_refs", "trash") for d in self._coll(n).values()
                       for e in d["pending_events"]]
         oldest = min((parse_iso(e["occurred_at"]) for e in events), default=None)
         return {"count": len(events), "oldest_age_seconds": None if oldest is None else (now() - oldest).total_seconds()}

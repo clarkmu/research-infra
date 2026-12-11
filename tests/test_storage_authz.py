@@ -755,7 +755,7 @@ class StaticDeployment(unittest.TestCase):
         spec = json.loads((ROOT / "storage/mongodb/collections.json").read_text())
         self.assertEqual(spec["schema_version"], metadata.SCHEMA_VERSION)
         self.assertEqual(set(spec["collections"]),
-                         {"spaces", "projects", "shares", "file_refs", "principal_status", "outbox"})
+                         {"spaces", "projects", "shares", "file_refs", "principal_status", "outbox", "trash", "uploads"})
         types = spec["collections"]["outbox"]["validator"]["$jsonSchema"]["properties"]["event"]["properties"]["type"]
         self.assertEqual(set(types["enum"]), outbox.TYPES)
         contract = json.loads((ROOT / "contracts/schemas/event.schema.json").read_text())

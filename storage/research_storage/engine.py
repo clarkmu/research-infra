@@ -11,7 +11,7 @@ The engine makes **no authorization decision**: RI-3b's single ``access`` decisi
 (``authz``) is in front of it, and narrows each authorized call with a ``Space`` carrying the
 space directory's recorded handle and, for shares, a pinned scope or an ``fs.Pin``
 expectation, all checked on the descriptors the operation uses. It provides **no durable
-file identity** (RI-3c).
+file identity** (RI-3c, ``refs``).
 """
 from __future__ import annotations
 
@@ -203,6 +203,43 @@ class StorageEngine:
         return self._op(self.ops.resolve_ref, self._space(space), path, pin, inode, kind, seconds=seconds,
                         max_directories=max_directories, max_entries=max_entries,
                         timeout=max(self.service.settings.operation_timeout, seconds + 10.0))
+
+    # -- trash and uploads (RI-3d) --------------------------------------------
+    def trash(self, space, path, trash_id: str, expect=None) -> dict:
+        return self._op(self.ops.trash, self._space(space), path, trash_id, expect)
+
+    def trash_probe(self, space, trash_id: str, name: bytes) -> dict | None:
+        return self._op(self.ops.trash_probe, self._space(space), trash_id, name)
+
+    def restore(self, space, trash_id: str, name: bytes, target_parts, pin, *, keep_both: bool) -> dict:
+        return self._op(self.ops.restore, self._space(space), trash_id, name, tuple(target_parts), pin,
+                        keep_both=keep_both)
+
+    def purge(self, space, trash_id: str) -> dict:
+        return self._op(self.ops.purge, self._space(space), trash_id, timeout=self.service.settings.long_timeout)
+
+    def upload_create(self, principal_id: str, upload_id: str, length: int) -> list[int]:
+        return self._op(self.ops.upload_create, principal_id, upload_id, length)
+
+    def upload_write(self, principal_id, upload_id, ident, offset, source, limit, checksum=None) -> dict:
+        return self._op(self.ops.upload_write, principal_id, upload_id, ident, offset, source, limit, checksum,
+                        timeout=self.service.settings.long_timeout)
+
+    def upload_prefix(self, principal_id, upload_id, ident, offset) -> dict:
+        return self._op(self.ops.upload_prefix, principal_id, upload_id, ident, offset,
+                        timeout=self.service.settings.long_timeout)
+
+    def upload_publish(self, principal_id, upload_id, ident, length, space, directory, name, *, keep_both: bool,
+                       sha256: str | None = None) -> dict:
+        return self._op(self.ops.upload_publish, principal_id, upload_id, ident, length, self._space(space),
+                        directory, name, keep_both=keep_both, sha256=sha256,
+                        timeout=self.service.settings.long_timeout)
+
+    def upload_remove(self, principal_id, upload_id, ident=None) -> bool:
+        return self._op(self.ops.upload_remove, principal_id, upload_id, ident)
+
+    def upload_names(self, principal_id) -> list[bytes]:
+        return self._op(self.ops.upload_names, principal_id)
 
     def sweep_staging(self, older_than_seconds: float = 86400.0) -> dict:
         return self._op(self.ops.sweep_staging, older_than_seconds, timeout=self.service.settings.long_timeout)

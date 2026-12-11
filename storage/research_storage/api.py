@@ -35,7 +35,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 
-from . import authz, layout, refs as refmod
+from . import authz, layout, lifecycle, refs as refmod
 from . import safefs as fs
 from .errors import StorageError
 from .metadata import B64URL, HEX32, REF_ID, SCHEMA_VERSION, fs_path, iso, new_hex32, parse_iso, unb64
@@ -43,7 +43,7 @@ from .outbox import new_event
 
 log = logging.getLogger("research_storage.api")
 
-SERVICE_VERSION = "0.3.0"
+SERVICE_VERSION = "0.4.0"
 MAX_REFRESH = 50          # references re-verified for a recipient's path-addressed miss or listing
 MAX_MEMBERS = 500
 MAX_CHANGES = 100
@@ -61,6 +61,8 @@ class ApiSettings:
     max_put_bytes: int = 64 << 20
     outbox_stale_seconds: float = 30.0
     ref_search_seconds: float = 5.0      # bounded search for a moved object inside its space
+    upload_expiry_seconds: float = 7 * 86400.0   # RI-3d: unfinished uploads untouched this long expire
+    max_open_uploads: int = 64                   # unfinished uploads per principal
 
 
 # Per-request timing of authorization work (Server-Timing). The HTTP layer puts a fresh
@@ -140,6 +142,8 @@ class StorageApi:
         self._binding = {"checked": False, "ok": False, "reason": "not_checked"}
         self.refs = refmod.References(engine, repo, relay, settings.storage_id,
                                       search_seconds=settings.ref_search_seconds)
+        self.trash = lifecycle.TrashService(self)       # RI-3d
+        self.uploads = lifecycle.UploadService(self)    # RI-3d
 
     # -- context --------------------------------------------------------------------------
     def actor(self, caller: authz.Caller, principal_id: str | None) -> authz.Actor:
@@ -617,6 +621,22 @@ class StorageApi:
                                      "observed_at": observed}
             entries.append(entry)
         return {"space_id": space_id, "path": fs_path(fs.join(parts)), "entries": entries}
+
+    # -- trash and uploads (RI-3d; lifecycle.py) ---------------------------------------------------
+    def trash_item(self, actor, space_id: str, path: dict, expected: dict | None) -> dict:
+        return self.trash.trash(actor, space_id, path, expected)
+
+    def list_trash(self, actor, space_id: str) -> dict:
+        return self.trash.list(actor, space_id)
+
+    def restore_trash(self, actor, trash_id: str, target_path: dict | None = None, on_conflict: str = "fail") -> dict:
+        return self.trash.restore(actor, trash_id, target_path, on_conflict)
+
+    def purge_trash(self, actor, trash_id: str) -> dict:
+        return self.trash.purge(actor, trash_id)
+
+    def maintenance(self) -> dict:
+        return lifecycle.maintenance(self)
 
     # -- projects -----------------------------------------------------------------------------------
     def project_doc(self, doc: dict) -> dict:

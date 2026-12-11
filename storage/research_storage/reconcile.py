@@ -11,6 +11,8 @@ Run inside the storage API container (``ri-storage authz reconcile``):
   without an owner or with a principal listed twice, a self-share, a ``ref`` share whose
   reference is absent, a reference bound to another storage deployment, RI-3b
   ``pinned_path`` grants still active or suspended (they grant nothing since RI-3c);
+* RI-3d: lists trash records left in ``pending``, ``restoring`` or ``purging`` (the service's
+  background task finishes or undoes them); counts trash and upload records;
 * ``--verify-refs [--limit N]``: resolves every active reference against the filesystem
   (relocations and suspensions are recorded exactly as at use time; marking only);
 * ``--discard-pinned-shares --confirm-environment <env>``: the explicit, scoped procedure for
@@ -133,13 +135,18 @@ def main(argv=None) -> int:
             problems.append({"project_id": project["_id"], "problem": "no_owner"})
     for share in db.shares.find({"$expr": {"$eq": ["$owner_principal_id", "$recipient_principal_id"]}}, {"_id": 1}):
         problems.append({"share_id": share["_id"], "problem": "self_share"})
+    # RI-3d: trash operations still in progress (the service's background task finishes or
+    # undoes them after a few minutes; reported here, never forced)
+    trash_in_progress = [{"trash_id": t["_id"], "state": t["state"]}
+                         for t in db.trash.find({"state": {"$in": ["pending", "restoring", "purging"]}}, {"state": 1})]
     relayed += relay.sweep(limit=100000)
-    report.update({"pending_before": before, "relayed": relayed, "pending_after": repo.pending_summary(),
+    report.update({"trash_in_progress": trash_in_progress,"pending_before": before, "relayed": relayed, "pending_after": repo.pending_summary(),
                    "orphan_project_spaces": orphans, "problems": problems,
                    "ref_shares_suspended_on_completion": completed, "legacy_pinned_shares": legacy,
                    "refs_verified": verified,
                    "counts": {name: db[name].estimated_document_count()
-                              for name in ("spaces", "projects", "shares", "file_refs", "principal_status", "outbox")}})
+                              for name in ("spaces", "projects", "shares", "file_refs", "principal_status", "outbox",
+                                           "trash", "uploads")}})
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if not problems and not legacy and report["pending_after"]["count"] == 0 else 1
 

@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: research-storage internal API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Internal API of the research storage service. Operations without x-milestone are
-    IMPLEMENTED (RI-3b, RI-3c; storage/research_storage/httpapi.py); operations marked
+    IMPLEMENTED (RI-3b, RI-3c, RI-3d; storage/research_storage/httpapi.py); operations marked
     x-milestone are PROPOSED for that milestone and not served yet (404).
 
     **Transport.** HTTP/1.1 on a Unix socket only (no TCP listener): development path
@@ -50,6 +50,19 @@ info:
     that cannot be verified in time is 503 reference_unverifiable (retryable; nothing is
     recorded). Recipients never learn more than "not available" about a missing item.
 
+    **Trash and uploads (RI-3d).** Trashing renames the item into its space's trash area
+    (outside every space: never listed, never mounted); its references become `trashed` and
+    the shares bound to them are suspended (`target_trashed`) before the rename, so nothing
+    reaches a trashed item through a reference or a share. Restore never overwrites
+    (409 trash_conflict unless on_conflict=keep_both, which picks "name N.ext"); it
+    reactivates the references at the restored location and resumes the shares that
+    trashing suspended. Purge (DELETE) is explicit and final: references become
+    missing/purged. Resumable uploads follow tus 1.0.0 (Upload-Offset, Upload-Checksum
+    `sha256 <base64>`, Content-Type application/offset+octet-stream on PATCH); the bytes are
+    staged outside every space until /complete publishes them without replacement. An
+    interrupted PATCH without a checksum keeps the bytes received (read the offset with GET
+    and continue); with a checksum a chunk is all or nothing.
+
     Every response carries X-Request-Id (a caller-supplied X-Request-Id of 8–64
     [A-Za-z0-9._-] characters is echoed, otherwise generated), Cache-Control: no-store and
     Server-Timing (total, principal status, authorization).
@@ -71,6 +84,7 @@ tags:
   - name: events
   - name: refs
   - name: trash
+  - name: uploads
   - name: generated
   - name: mounts
 paths:
@@ -199,7 +213,7 @@ paths:
       tags: [files]
       operationId: createFile
       summary: Create a new file from the request body (never replaces an existing item)
-      description: Written to infrastructure staging and published without replacement (RI-3a). The body limit is RI_STORAGE_API_MAX_PUT_BYTES (default 64 MiB; larger uploads are RI-3d's resumable uploads); 413 payload_too_large above it, and nothing is left behind.
+      description: Written to infrastructure staging and published without replacement (RI-3a). The body limit is RI_STORAGE_API_MAX_PUT_BYTES (default 64 MiB; larger files use the resumable uploads under /v1/uploads); 413 payload_too_large above it, and nothing is left behind.
       parameters:
         - {$ref: '#/components/parameters/Principal'}
         - {$ref: '#/components/parameters/SpaceId'}
@@ -496,17 +510,16 @@ paths:
     post:
       tags: [trash]
       operationId: trashItem
-      x-milestone: RI-3d
-      summary: Move an item to the centralized recoverable trash (Spark Chat delete; JupyterLab delete integration)
+      summary: Move an item to the recoverable trash of its space (write access; never a share recipient)
       parameters: [{$ref: '#/components/parameters/Principal'}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [space_id, path], properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}}}}}}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [space_id, path], additionalProperties: false, properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}}}}}}
       responses:
         '201': {description: Trashed, content: {application/json: {schema: {$ref: '../schemas/trash-entry.schema.json'}}}}
         default: {$ref: '#/components/responses/Error'}
     get:
       tags: [trash]
       operationId: listTrash
-      x-milestone: RI-3d
+      summary: Items in the trash of one space, newest first (read access to the whole space)
       parameters: [{$ref: '#/components/parameters/Principal'}, {name: space_id, in: query, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/space_id'}}]
       responses:
         '200': {description: Entries, content: {application/json: {schema: {type: object, required: [entries], properties: {entries: {type: array, items: {$ref: '../schemas/trash-entry.schema.json'}}}}}}}
@@ -515,16 +528,93 @@ paths:
     post:
       tags: [trash]
       operationId: restoreTrash
-      x-milestone: RI-3d
+      summary: Restore to the original folder (recreated if needed) or to target_path; never over an existing name
+      parameters: [{$ref: '#/components/parameters/Principal'}, {name: trash_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/trash_id'}}]
+      requestBody: {required: false, content: {application/json: {schema: {type: object, additionalProperties: false, properties: {target_path: {description: 'Destination folder in the same space (default: the original folder)', $ref: '../schemas/common.schema.json#/$defs/fs_path'}, on_conflict: {enum: [fail, keep_both], default: fail}}}}}}
+      responses:
+        '200': {description: Restored, content: {application/json: {schema: {type: object, required: [entry, resumed_shares], properties: {entry: {$ref: '../schemas/trash-entry.schema.json'}, resumed_shares: {type: array, items: {$ref: '../schemas/common.schema.json#/$defs/share_id'}}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/trash/{trash_id}:
+    delete:
+      tags: [trash]
+      operationId: purgeTrash
+      summary: Delete a trashed item permanently (space owner or project owner)
       parameters: [{$ref: '#/components/parameters/Principal'}, {name: trash_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/trash_id'}}]
       responses:
-        '200': {description: Restored (never over an existing name), content: {application/json: {schema: {$ref: '../schemas/trash-entry.schema.json'}}}}
+        '200': {description: Purged, content: {application/json: {schema: {$ref: '../schemas/trash-entry.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/uploads:
+    post:
+      tags: [uploads]
+      operationId: createUpload
+      summary: Start a resumable upload into a folder the principal may create in
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [space_id, path, name, length], additionalProperties: false, properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {description: Destination folder, $ref: '../schemas/common.schema.json#/$defs/fs_path'}, name: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, length: {type: integer, minimum: 0}, on_conflict: {enum: [fail, keep_both], default: fail}, sha256: {type: string, pattern: '^[0-9a-f]{64}$'}}}}}}
+      responses:
+        '201': {description: Created (Upload-Offset, Upload-Length headers), content: {application/json: {schema: {$ref: '../schemas/upload.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      tags: [uploads]
+      operationId: listUploads
+      summary: The acting principal's unfinished uploads
+      parameters: [{$ref: '#/components/parameters/Principal'}]
+      responses:
+        '200': {description: Uploads, content: {application/json: {schema: {type: object, required: [uploads], properties: {uploads: {type: array, items: {$ref: '../schemas/upload.schema.json'}}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/uploads/{upload_id}:
+    get:
+      tags: [uploads]
+      operationId: getUpload
+      summary: Offset and state (also as Upload-Offset / Upload-Length headers)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/UploadId'}]
+      responses:
+        '200': {description: Upload, content: {application/json: {schema: {$ref: '../schemas/upload.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      tags: [uploads]
+      operationId: appendUpload
+      summary: Append bytes at Upload-Offset (409 offset_mismatch otherwise; 409 checksum_mismatch keeps nothing)
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {$ref: '#/components/parameters/UploadId'}
+        - {name: Upload-Offset, in: header, required: true, schema: {type: integer, minimum: 0}}
+        - {name: Upload-Checksum, in: header, required: false, schema: {type: string, pattern: '^sha256 [A-Za-z0-9+/=]+$'}}
+      requestBody: {required: true, content: {application/offset+octet-stream: {schema: {type: string, contentMediaType: application/octet-stream}}}}
+      responses:
+        '200': {description: New offset, content: {application/json: {schema: {$ref: '../schemas/upload.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [uploads]
+      operationId: cancelUpload
+      summary: Cancel an unfinished upload and remove its bytes (a published upload is unchanged)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/UploadId'}]
+      responses:
+        '200': {description: Cancelled, content: {application/json: {schema: {$ref: '../schemas/upload.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/uploads/{upload_id}/prefix:
+    get:
+      tags: [uploads]
+      operationId: getUploadPrefix
+      summary: Spark Chat's prefix proof of the bytes received (SHA-256 chain over 32 MiB segments, tail SHA-256)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/UploadId'}]
+      responses:
+        '200': {description: Proof, content: {application/json: {schema: {type: object, required: [upload_id, offset, prefix_chain, tail_sha256], properties: {upload_id: {type: string}, offset: {type: integer}, prefix_chain: {type: string, pattern: '^[0-9a-f]{64}$'}, tail_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/uploads/{upload_id}/complete:
+    post:
+      tags: [uploads]
+      operationId: completeUpload
+      summary: Publish a complete upload into its folder (re-authorized now; never replaces)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/UploadId'}]
+      requestBody: {required: false, content: {application/json: {schema: {type: object, additionalProperties: false, properties: {name: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, on_conflict: {enum: [fail, keep_both]}}}}}}
+      responses:
+        '200': {description: Published, content: {application/json: {schema: {$ref: '../schemas/upload.schema.json'}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/generated:
     post:
       tags: [generated]
       operationId: storeGeneratedArtifact
-      x-milestone: RI-3d
+      x-milestone: RI-6
       summary: Store a computation's outputs once in the owner's generated space, with a provenance manifest (publish_generated capability)
       parameters: [{$ref: '#/components/parameters/Principal'}]
       requestBody:
@@ -557,6 +647,7 @@ components:
       properties:
         spaces: {type: array, items: {$ref: '../schemas/space.schema.json'}}
   parameters:
+    UploadId: {name: upload_id, in: path, required: true, schema: {type: string, pattern: '^u_[0-9a-f]{32}$'}}
     Principal:
       name: X-Research-Principal
       in: header

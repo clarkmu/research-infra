@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.research-infra.invalid/schemas/upload.schema.json",
+  "title": "Resumable upload",
+  "description": "One resumable upload through the storage service (RI-3d; tus 1.0.0 semantics, after Spark Chat). The bytes are staged under the uploader's infrastructure area (users/<pid>/uploads/<upload_id>), outside every space, so an incomplete upload is never listed or mounted. offset is the number of bytes durably received (fsync before it is recorded). complete: every byte received, not yet published. published: the staged file was given its name in the destination folder with linkat (never replacing an existing name); published_path is that name. cancelled and expired uploads have no bytes left. The destination is authorized at creation and again when the upload is completed. Authoritative: research_storage.uploads (record) and the staging file (bytes).",
+  "type": "object",
+  "required": [
+    "upload_id",
+    "principal_id",
+    "space_id",
+    "directory",
+    "name",
+    "length",
+    "offset",
+    "state",
+    "on_conflict",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "upload_id": {
+      "type": "string",
+      "pattern": "^u_[0-9a-f]{32}$"
+    },
+    "principal_id": {
+      "$ref": "common.schema.json#/$defs/principal_id"
+    },
+    "space_id": {
+      "$ref": "common.schema.json#/$defs/space_id"
+    },
+    "directory": {
+      "description": "Destination folder, relative to the space.",
+      "$ref": "common.schema.json#/$defs/fs_path"
+    },
+    "name": {
+      "description": "Requested file name (one component).",
+      "$ref": "common.schema.json#/$defs/fs_path"
+    },
+    "length": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "state": {
+      "enum": [
+        "uploading",
+        "complete",
+        "published",
+        "cancelled",
+        "expired"
+      ]
+    },
+    "on_conflict": {
+      "enum": [
+        "fail",
+        "keep_both"
+      ]
+    },
+    "sha256": {
+      "description": "Optional whole-file SHA-256 the client declared; verified before publication.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "expires_at": {
+      "description": "Open uploads only: when an untouched upload expires and its bytes are removed.",
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "finished_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "common.schema.json#/$defs/actor"
+    },
+    "published_path": {
+      "$ref": "common.schema.json#/$defs/fs_path"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "published"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "published_path",
+          "finished_at"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false
+}

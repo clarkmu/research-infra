@@ -26,6 +26,7 @@ Validate them with `scripts/validate_contracts.py`, which runs offline and needs
 | Sharing grant | `share-grant` | storage | read-only, one recipient; `identity_binding` `pinned_path` (RI-3b: path + kernel handle, fail closed, development only) or `ref` (RI-3c) |
 | File and directory reference | `file-ref` | storage (binding only) | NAS authoritative for existence and position |
 | Recoverable trash | `trash-entry` | storage | centralized journal; physical trash outside mounted directories |
+| Resumable upload | `upload` | storage | record and offset; bytes staged outside every space until published (RI-3d) |
 | Generated artifact provenance | `artifact-provenance` | split (see schema) | outputs stored once in the generated space |
 | Desired mount state | `mount-plan` | **derived**, computed on request | bounded by `valid_until`; flag rules enforced in the schema |
 | Mount view | `mount-view` | hostmount registry | the kernel is the truth for what is mounted |

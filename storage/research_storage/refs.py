@@ -14,7 +14,9 @@ space. It records, in ``research_storage.file_refs``:
   object, corrected whenever it is found elsewhere;
 * its **state**: ``active``; ``suspended`` (the object is gone from the space and another
   object of the same kind sits at its location: an editor save, delete and recreate);
-  ``missing`` (gone from the space: deleted, or moved out of it); ``trashed`` (RI-3d).
+  ``missing`` (gone from the space: deleted, moved out of it, or purged from the trash);
+  ``trashed`` (RI-3d: the object, or a folder above it, is in the trash; ``trash_id`` names
+  the trash record, and a restore makes the reference active at the restored location).
 
 The filesystem stays authoritative for contents, names and hierarchy; there is no
 inventory. References are made lazily, only for objects something needs to refer to
@@ -55,7 +57,7 @@ log = logging.getLogger("research_storage.refs")
 
 SERVICE_ACTOR = {"kind": "service", "name": "research-storage"}
 REF_INTERNAL = ("_id", "pending_events", "location_key", "object_key")
-SHARE_REASON = {"suspended": "target_identity_mismatch", "missing": "target_missing"}
+SHARE_REASON = {"suspended": "target_identity_mismatch", "missing": "target_missing", "trashed": "target_trashed"}
 RESUMABLE_REASONS = ("target_identity_mismatch", "target_missing")
 
 
@@ -285,6 +287,8 @@ class References:
             raise StorageError("unsupported_item", "the item at the reference's location cannot be confirmed")
         identity = meta["physical_identity"]
         current = ref
+        if current["state"] == "trashed":
+            raise StorageError("invalid_request", "the item is in the trash; restore it instead")
         if not (current["state"] == "active" and same_identity(current["identity"], identity)):
             if current["state"] == "active":
                 raise StorageError("invalid_request", "the reference is active; nothing to confirm")

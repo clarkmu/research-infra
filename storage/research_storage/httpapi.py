@@ -117,6 +117,31 @@ class RefOperation(Strict):
     target_path: FsPath
 
 
+class TrashCreate(Strict):
+    space_id: str = Field(pattern=SPACE)
+    path: FsPath
+    expected_identity: Optional[Identity] = None
+
+
+class TrashRestore(Strict):
+    target_path: Optional[FsPath] = None
+    on_conflict: Literal["fail", "keep_both"] = "fail"
+
+
+class UploadCreate(Strict):
+    space_id: str = Field(pattern=SPACE)
+    path: FsPath
+    name: FsPath
+    length: int = Field(ge=0, le=1 << 50)
+    on_conflict: Literal["fail", "keep_both"] = "fail"
+    sha256: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class UploadComplete(Strict):
+    name: Optional[FsPath] = None
+    on_conflict: Optional[Literal["fail", "keep_both"]] = None
+
+
 def dump(model: BaseModel) -> dict:
     return model.model_dump(exclude_none=True)
 
@@ -289,11 +314,10 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
         return StreamingResponse(body(), media_type="application/octet-stream",
                                  headers={"content-length": str(reader.meta["size"])})
 
-    @app.put("/v1/spaces/{space_id}/content")
-    async def create_content(request: Request, space_id: str):
-        only_query(request, {"path"})
-        actor = await anyio.to_thread.run_sync(actor_dep, request)
-        limit = service.settings.max_put_bytes
+    async def streamed(request: Request, limit: int, consume_fn):
+        """Feed the request body to ``consume_fn(source)`` on a worker thread through a small
+        bounded queue (bounded memory; nothing is buffered beyond 8 chunks). A body beyond
+        ``limit`` or a client that goes away ends the source with an error."""
         declared = request.headers.get("content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > limit):
             raise StorageError("payload_too_large")
@@ -337,8 +361,7 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
 
         async def consume(group):
             try:
-                result["value"] = await anyio.to_thread.run_sync(
-                    lambda: service.create_file(actor, space_id, request.query_params.get("path"), source()))
+                result["value"] = await anyio.to_thread.run_sync(lambda: consume_fn(source()))
             except Exception as exc:  # noqa: BLE001 - re-raised below
                 result["error"] = exc
             finally:
@@ -350,7 +373,16 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
             group.start_soon(consume, group)
         if "error" in result:
             raise result["error"]
-        return ok(result["value"], 201)
+        return result["value"]
+
+    @app.put("/v1/spaces/{space_id}/content")
+    async def create_content(request: Request, space_id: str):
+        only_query(request, {"path"})
+        actor = await anyio.to_thread.run_sync(actor_dep, request)
+        value = await streamed(request, service.settings.max_put_bytes,
+                               lambda source: service.create_file(actor, space_id, request.query_params.get("path"),
+                                                                  source))
+        return ok(value, 201)
 
     @app.post("/v1/spaces/{space_id}/operations")
     def operation(request: Request, space_id: str, body: OperationBody, actor=Depends(actor_dep)):
@@ -464,6 +496,87 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
     def reconfirm_ref(request: Request, ref_id: str, body: RefReconfirm, actor=Depends(actor_dep)):
         only_query(request, set())
         return ok(service.reconfirm_ref(actor, ref_id, dump(body.expected_identity), body.resume_shares))
+
+    # -- trash (RI-3d) ------------------------------------------------------------------------------
+    @app.post("/v1/trash")
+    def trash_item(request: Request, body: TrashCreate, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.trash_item(actor, body.space_id, dump(body.path),
+                                     dump(body.expected_identity) if body.expected_identity else None), 201)
+
+    @app.get("/v1/trash")
+    def list_trash(request: Request, actor=Depends(actor_dep)):
+        only_query(request, {"space_id"})
+        space_id = request.query_params.get("space_id")
+        if not space_id or not re.fullmatch(SPACE, space_id):
+            raise StorageError("invalid_request", "space_id")
+        return ok(service.list_trash(actor, space_id))
+
+    @app.post("/v1/trash/{trash_id}/restore")
+    def restore_trash(request: Request, trash_id: str, body: Optional[TrashRestore] = None, actor=Depends(actor_dep)):
+        only_query(request, set())
+        body = body or TrashRestore()
+        return ok(service.restore_trash(actor, trash_id, dump(body.target_path) if body.target_path else None,
+                                        body.on_conflict))
+
+    @app.delete("/v1/trash/{trash_id}")
+    def purge_trash(request: Request, trash_id: str, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.purge_trash(actor, trash_id))
+
+    # -- resumable uploads (RI-3d; tus 1.0.0 semantics) --------------------------------------------
+    def upload_headers(doc: dict) -> dict:
+        return {"tus-resumable": "1.0.0", "upload-offset": str(doc.get("offset", 0)),
+                "upload-length": str(doc.get("length", 0))}
+
+    @app.post("/v1/uploads")
+    def create_upload(request: Request, body: UploadCreate, actor=Depends(actor_dep)):
+        only_query(request, set())
+        doc = service.uploads.create(actor, body.space_id, dump(body.path), dump(body.name), body.length,
+                                     body.on_conflict, body.sha256)
+        return JSONResponse(doc, status_code=201, headers=upload_headers(doc))
+
+    @app.get("/v1/uploads")
+    def list_uploads(request: Request, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.uploads.list(actor))
+
+    @app.get("/v1/uploads/{upload_id}")
+    def get_upload(request: Request, upload_id: str, actor=Depends(actor_dep)):
+        only_query(request, set())
+        doc = service.uploads.get(actor, upload_id)
+        return JSONResponse(doc, headers=upload_headers(doc))
+
+    @app.patch("/v1/uploads/{upload_id}")
+    async def append_upload(request: Request, upload_id: str):
+        only_query(request, set())
+        actor = await anyio.to_thread.run_sync(actor_dep, request)
+        if request.headers.get("content-type") != "application/offset+octet-stream":
+            raise StorageError("invalid_request", "Content-Type must be application/offset+octet-stream")
+        offset = request.headers.get("upload-offset", "")
+        if not offset.isdigit():
+            raise StorageError("invalid_request", "Upload-Offset")
+        checksum = request.headers.get("upload-checksum")
+        doc = await streamed(request, 1 << 50, lambda source: service.uploads.append(actor, upload_id, int(offset),
+                                                                                     source, checksum))
+        return JSONResponse(doc, headers=upload_headers(doc))
+
+    @app.get("/v1/uploads/{upload_id}/prefix")
+    def upload_prefix(request: Request, upload_id: str, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.uploads.prefix(actor, upload_id))
+
+    @app.post("/v1/uploads/{upload_id}/complete")
+    def complete_upload(request: Request, upload_id: str, body: Optional[UploadComplete] = None,
+                        actor=Depends(actor_dep)):
+        only_query(request, set())
+        body = body or UploadComplete()
+        return ok(service.uploads.complete(actor, upload_id, dump(body.name) if body.name else None, body.on_conflict))
+
+    @app.delete("/v1/uploads/{upload_id}")
+    def cancel_upload(request: Request, upload_id: str, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.uploads.cancel(actor, upload_id))
 
     # -- administration and events ---------------------------------------------------------------
     @app.post("/v1/principals/{principal_id}/status/invalidate")
