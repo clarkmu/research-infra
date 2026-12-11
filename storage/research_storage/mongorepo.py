@@ -427,6 +427,11 @@ class MongoRepository:
                                                {"$pull": {"pending_events": {"event_id": {"$in": list(event_ids)}}}})
 
     @_guard
+    def last_event_seq(self) -> int:
+        row = self.outbox.find_one({}, {"seq": 1}, sort=[("seq", -1)])
+        return int(row["seq"]) if row else 0
+
+    @_guard
     def events_after(self, seq, limit):
         return list(self.outbox.find({"seq": {"$gt": seq}}, {"_id": 0}).sort("seq", 1).limit(limit))
 

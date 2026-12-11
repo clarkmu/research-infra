@@ -19,6 +19,9 @@ differs, printing each change. 'ri-identity up' runs it after the service is hea
 2. The least-privilege admin client 'research-admin' (service account, client credentials):
    exactly the realm-management roles in ADMIN_ROLES, as both scope mappings and service-account
    role mappings; default client scopes exactly ADMIN_SCOPES; no realm roles; 120 s tokens.
+4. (RI-4/5) The read-only client 'research-storage-status' (query-users, view-users) for the
+   storage service's principal-status mirror; secret in
+   $RI_STATE_ROOT/identity/secrets/research-storage-status.secret (0600), verified by a token request.
 3. Its secret in $RI_STATE_ROOT/identity/secrets/research-admin.env (0600), verified by a token
    request. 'rotate' regenerates it (bootstrap only: the admin client cannot manage clients) and,
    since RI-1c, journals maintenance.admin_client_rotate.
@@ -152,26 +155,33 @@ def migrate(a: kc.Admin):
 # --------------------------------------------------------------------------- 2. admin client
 
 def admin_client(a: kc.Admin) -> dict:
+    return service_client(a, ADMIN_CLIENT, ADMIN_ATTRIBUTES, ADMIN_ROLES, ADMIN_SCOPES)
+
+
+def service_client(a: kc.Admin, CLIENT: dict, ATTRS: dict, ROLES: tuple, SCOPES: tuple) -> dict:
+    """A confidential service-account client with exactly ROLES of realm-management (scope and
+    service-account mappings), default scopes exactly SCOPES, no realm roles."""
     R = kc.REALM
-    found = a.get(f"{R}/clients?clientId={q(kc.ADMIN_CLIENT_ID)}")
+    client_id = CLIENT["clientId"]
+    found = a.get(f"{R}/clients?clientId={q(client_id)}")
     if not found:
-        a.call("POST", f"{R}/clients", dict(ADMIN_CLIENT, attributes=dict(ADMIN_ATTRIBUTES)))
-        change(f"client {kc.ADMIN_CLIENT_ID} created")
-        found = a.get(f"{R}/clients?clientId={q(kc.ADMIN_CLIENT_ID)}")
+        a.call("POST", f"{R}/clients", dict(CLIENT, attributes=dict(ATTRS)))
+        change(f"client {client_id} created")
+        found = a.get(f"{R}/clients?clientId={q(client_id)}")
     rep = found[0]
-    want = dict(rep, **ADMIN_CLIENT)
-    want["attributes"] = dict(rep.get("attributes", {}), **ADMIN_ATTRIBUTES)
-    if any(rep.get(k) != v for k, v in ADMIN_CLIENT.items()) or \
-            any(rep.get("attributes", {}).get(k) != v for k, v in ADMIN_ATTRIBUTES.items()):
+    want = dict(rep, **CLIENT)
+    want["attributes"] = dict(rep.get("attributes", {}), **ATTRS)
+    if any(rep.get(k) != v for k, v in CLIENT.items()) or \
+            any(rep.get("attributes", {}).get(k) != v for k, v in ATTRS.items()):
         a.call("PUT", f"{R}/clients/{rep['id']}", want)
-        change(f"client {kc.ADMIN_CLIENT_ID} settings")
+        change(f"client {client_id} settings")
     cid = rep["id"]
     scopes = {s["name"]: s["id"] for s in a.get(f"{R}/client-scopes")}
     live = {s["name"] for s in a.get(f"{R}/clients/{cid}/default-client-scopes")}
-    for name in sorted(live - set(ADMIN_SCOPES)):
+    for name in sorted(live - set(SCOPES)):
         a.call("DELETE", f"{R}/clients/{cid}/default-client-scopes/{scopes[name]}")
         change(f"default scope {name} removed")
-    for name in sorted(set(ADMIN_SCOPES) - live):
+    for name in sorted(set(SCOPES) - live):
         if name not in scopes:
             # kc-admin-api exists from Keycloak 26.8.2 (admin API audience); older versions (the RI-1c
             # upgrade drill's source) neither have nor need it. Reported, never invented.
@@ -183,19 +193,19 @@ def admin_client(a: kc.Admin) -> dict:
         a.call("DELETE", f"{R}/clients/{cid}/optional-client-scopes/{s['id']}")
         change(f"optional scope {s['name']} removed")
     rm = a.get(f"{R}/clients?clientId=realm-management")[0]["id"]
-    role_reps = {r: a.get(f"{R}/clients/{rm}/roles/{r}") for r in ADMIN_ROLES}
-    # scope mappings: exactly ADMIN_ROLES of realm-management, nothing else
+    role_reps = {r: a.get(f"{R}/clients/{rm}/roles/{r}") for r in ROLES}
+    # scope mappings: exactly ROLES of realm-management, nothing else
     sm = a.get(f"{R}/clients/{cid}/scope-mappings")
     for r in sm.get("realmMappings", []):
         a.call("DELETE", f"{R}/clients/{cid}/scope-mappings/realm", [r])
         change(f"realm scope mapping {r['name']} removed")
     for client, m in sm.get("clientMappings", {}).items():
-        extra = [r for r in m["mappings"] if client != "realm-management" or r["name"] not in ADMIN_ROLES]
+        extra = [r for r in m["mappings"] if client != "realm-management" or r["name"] not in ROLES]
         if extra:
             a.call("DELETE", f"{R}/clients/{cid}/scope-mappings/clients/{m['id']}", extra)
             change(f"scope mappings {client}: {[r['name'] for r in extra]} removed")
     have = {r["name"] for r in sm.get("clientMappings", {}).get("realm-management", {}).get("mappings", [])}
-    missing = [role_reps[r] for r in ADMIN_ROLES if r not in have]
+    missing = [role_reps[r] for r in ROLES if r not in have]
     if missing:
         a.call("POST", f"{R}/clients/{cid}/scope-mappings/clients/{rm}", missing)
         change(f"scope mappings realm-management: {[r['name'] for r in missing]} added")
@@ -206,16 +216,46 @@ def admin_client(a: kc.Admin) -> dict:
         a.call("DELETE", f"{R}/users/{sa['id']}/role-mappings/realm", maps["realmMappings"])
         change(f"service account realm roles {[r['name'] for r in maps['realmMappings']]} removed")
     for client, m in maps.get("clientMappings", {}).items():
-        extra = [r for r in m["mappings"] if client != "realm-management" or r["name"] not in ADMIN_ROLES]
+        extra = [r for r in m["mappings"] if client != "realm-management" or r["name"] not in ROLES]
         if extra:
             a.call("DELETE", f"{R}/users/{sa['id']}/role-mappings/clients/{m['id']}", extra)
             change(f"service account roles {client}: {[r['name'] for r in extra]} removed")
     have = {r["name"] for r in maps.get("clientMappings", {}).get("realm-management", {}).get("mappings", [])}
-    missing = [role_reps[r] for r in ADMIN_ROLES if r not in have]
+    missing = [role_reps[r] for r in ROLES if r not in have]
     if missing:
         a.call("POST", f"{R}/users/{sa['id']}/role-mappings/clients/{rm}", missing)
         change(f"service account roles realm-management: {[r['name'] for r in missing]} added")
     return a.get(f"{R}/clients/{cid}")
+
+
+# RI-4/5: the storage service's read-only principal-status source (storage/research_storage/
+# principals.py KeycloakSource). Reads accounts and their role mappings; changes nothing.
+STATUS_CLIENT = dict(ADMIN_CLIENT, clientId="research-storage-status", name="research-storage-status (storage service)",
+                     description="Storage service principal-status mirror (RI-4/5): read-only lookup of an account by principal_id, its enabled flag and client roles.")
+STATUS_ROLES = ("query-users", "view-users", "view-clients")   # view-clients: Keycloak hides client-role mappings without it
+STATUS_SECRET_FILE = "research-storage-status.secret"
+
+
+def status_client(a: kc.Admin) -> None:
+    client = service_client(a, STATUS_CLIENT, ADMIN_ATTRIBUTES, STATUS_ROLES, ADMIN_SCOPES)
+    value = a.get(f"{kc.REALM}/clients/{client['id']}/client-secret")["value"]
+    path = kc.state_dir() / "secrets" / STATUS_SECRET_FILE
+    current = None
+    if path.exists():
+        current = next((l.split("=", 1)[1].strip() for l in path.read_text().splitlines() if l.startswith("RI_STATUS_CLIENT_SECRET=")), None)
+    if current != value:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("# research-storage-status client secret (read-only principal status). Mode 0600. Never commit.\n"
+                    f"RI_STATUS_CLIENT_SECRET={value}\n")
+        os.replace(tmp, path)
+        change(f"status client credentials written to {path} (0600)")
+    status, _, _ = kc.request("POST", f"{kc.base_url()}/realms/{kc.REALM}/protocol/openid-connect/token",
+                              data={"grant_type": "client_credentials", "client_id": STATUS_CLIENT["clientId"],
+                                    "client_secret": value})
+    if status != 200:
+        raise SystemExit("research-storage-status client cannot obtain a token")
 
 
 # --------------------------------------------------------------------------- 3. credentials
@@ -357,7 +397,9 @@ def apply(a: kc.Admin):
     migrate(a)
     client = admin_client(a)
     provision(a, client)
-    print(f"configure: {len(changes)} change(s); realm version {REALM_VERSION}; research-admin client ready")
+    status_client(a)
+    print(f"configure: {len(changes)} change(s); realm version {REALM_VERSION}; research-admin and "
+          "research-storage-status clients ready")
 
 
 if __name__ == "__main__":

@@ -175,6 +175,10 @@ The password grant is refused (`unauthorized_client`). See L-12 for what `manage
 
 No routine command uses them: `research-admin` and `seed` use only the service client, and every journaled change records `via.client_id = research-admin`.
 
+## Storage principal-status client (RI-4/5, D-87)
+
+`ri-identity configure` also maintains `research-storage-status`: confidential, client credentials only, realm-management `query-users`, `view-users`, `view-clients` (Keycloak hides client-role mappings without `view-clients`); secret in `$RI_STATE_ROOT/identity/secrets/research-storage-status.secret` (0600). The storage API uses it read-only to mirror status and application roles (`storage/research_storage/principals.py`). Measured: client secrets, the master realm and admin events are refused (403). Keycloak also joins the internal network `<project>-status` that the storage API joins.
+
 ## Account administration: `research-admin` (RI-1b)
 
 ```text

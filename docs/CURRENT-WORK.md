@@ -2,7 +2,16 @@
 
 ## State (2026-12-11)
 
-**RI-3d is complete (recoverable trash and resumable uploads), pending operator review.** RI-3c was accepted by the operator with its documented limitations. No application is connected. The operator's accelerated plan (D-83, `docs/ROADMAP.md`): storage functionality (done) → virtualized filesystem and host mount service → Spark Chat integration → JupyterHub integration.
+**RI-4/5 is implemented (virtualized filesystem and host mount service), pending operator review and approval to install the root unit.** RI-3d was accepted with its limitations.
+
+- **Mount plans** (D-84): `GET /v1/principals/{pid}/mount-plan?application=` (`read_mount_plans`), API 0.5.0, OpenAPI 49 operations; Personal rw, Generated ro, home, projects rw/ro (archived), active folder shares ro under `Shared/<owner>/<folder>`; empty for inactive or role-less principals; TTL 60 s.
+- **Host mount service** (`hostmount/`, D-85, D-86): stdlib root service on `/run/research-infra/hostmount/api.sock`; RI-2 attach procedure; private views root `/run/research-infra/views`; home and scratch; reconciliation on events (poll 2 s), every 30 s and on pokes; 2 s `EBUSY` budget then lazy detach, no process killed; fail closed on plan expiry and invalid root; recovery after service and container restarts; idle cleanup. Unit `hostmount/deploy/ri-hostmount.service` and `hostmount/deploy/install.sh` prepared, **not installed**.
+- **Identity readiness** (D-87): `KeycloakSource`; read-only client `research-storage-status` created in the dev realm by `ri-identity configure`; dev Keycloak joined the new internal network `ri-dev-identity-status` (container recreated).
+- **Dev:** `ri-dev-storage-api` on `ri-storage-api:0.5.0` (0.4.0 kept); client `ri-dev-hostmount` (peer uid 0); `dev.env` `RI_VIEWS_ROOT=/run/research-infra/views` (previous copy `dev.env.pre-ri5`); `~/.config/research-infra/hostmount-dev.env` ready for install.
+- **Evidence** (`~/code/agent-reports/research-infra/RI-5-evidence/`): `scripts/test.sh` 301 tests OK (15 new); disposable emulated acceptance 48/48; Keycloak status live check 11/11; regressions RI-3d local 59/59, RI-3c local 79/79.
+- **Integration:** `docs/INTEGRATION.md` (instructions and blockers).
+
+**RI-3d (complete, accepted 2026-12-11): recoverable trash and resumable uploads.** The accelerated plan (D-83): storage functionality (done) → virtualized filesystem and host mount service (implemented) → Spark Chat integration → JupyterHub integration.
 
 - **Trash** (`research_storage/lifecycle.py`, ARCHITECTURE §14, D-80): `POST /v1/trash`, `GET /v1/trash?space_id=`, `POST /v1/trash/{id}/restore`, `DELETE /v1/trash/{id}`. One no-replace rename into the space's trash area outside every space; journal `trash`; references become `trashed` and their shares `suspended`/`target_trashed` before the rename, so a trashed item is unreachable by path, reference and share. Restore never overwrites (`trash_conflict` or `keep_both`), recreates a missing folder, reactivates references, resumes `target_trashed` shares. Purge: space owner or project owner; references `missing`/`purged`. Crash recovery by the API's background task. No automatic purge (Q-34).
 - **Uploads** (D-81): `POST /v1/uploads`, `PATCH` (tus offsets, optional per-chunk SHA-256), `GET`, `/prefix` (Spark Chat's proof), `/complete` (re-authorized, `linkat`, never replaces), `DELETE`. Bytes staged in `users/<pid>/uploads/`, invisible until published; no size limit beyond free space; bounded memory; 7-day expiry.
@@ -95,9 +104,13 @@
 
 ## Next
 
-**Operator review of RI-3d**, then the **virtualized filesystem and host mount service** (RI-4 + RI-5 combined, using the RI-2 mechanism). Spark Chat and JupyterHub integration follow, each only with explicit operator approval.
+**Operator review of RI-4/5 and approval to install the host mount unit** (`hostmount/README.md`), then a short host acceptance of the installed service; then Spark Chat integration and JupyterHub integration, each only with explicit operator approval (`docs/INTEGRATION.md`).
 
 ## Decisions waiting for the operator
+
+From RI-4/5:
+- D-18: approval to install and start `ri-hostmount` (root systemd unit);
+- D-84 to D-87 (mount plans, service design, no holder termination, Keycloak status client with `view-clients`); deviations 25–26.
 
 From RI-3d:
 - D-80: trash model; restore resumes `target_trashed` shares automatically; purge by space or project owners only;
@@ -133,7 +146,7 @@ From RI-3a:
 - Q-09: hard-linked files are listed as unsupported; keep that or show them read-only.
 
 Carried forward, not resolved by RI-3a:
-- revocation grace and holder termination (D-11 / Q-03, RI-5);
+- revocation grace and holder termination (D-11 / Q-03): closed by RI-4/5, no termination (D-86);
 - installation of the host mount service as a root systemd unit (D-18, RI-5);
 - views root location (D-48 / Q-24, RI-5);
 - container internet and NAS access for research networks (D-52, `ip_unprivileged_port_start`, RI-8);
@@ -153,16 +166,16 @@ From RI-1b (adopted, for review):
 Resolved by RI-1b: Q-17 (relying-party check, D-34), Q-18 (values kept, temporary passwords, D-33/D-39), Q-19 (journal location, D-36).
 
 Earlier, still open (they block later milestones):
-- D-11 / Q-03: revocation holder termination and grace;
+- D-11 / Q-03: closed by RI-4/5 (no holder termination, D-86);
 - D-12 / Q-08: Generated Results single copy;
 - D-20: the data UID;
 - D-21: the persistent root location;
 - D-22: home flag retention (mechanism verified on the host in RI-2; still proposed).
 
 From RI-2, each for the milestone that needs it:
-- RI-5: D-48 views-root location (`/run/research-infra/views` proposed) and Q-24, the empty copy of it inside sandboxed host services (JupyterHub's included): accept, or choose another location;
-- RI-5: D-51 `EBUSY` retry budget (2 s proposed; at most 4 retries observed);
-- RI-5: D-11 / Q-03 holder termination (RI-2 showed lazy detach leaves writers working until released or killed);
+- RI-5: D-48 views root: implemented at `/run/research-infra/views` (configurable); Q-24, the empty copy of it inside sandboxed host services, remains;
+- RI-5: D-51 `EBUSY` retry budget: 2 s, implemented;
+- RI-5: D-11 / Q-03 holder termination: not done by operator directive (D-86);
 - RI-5: Q-06 mountinfo disclosure of host paths and principal ids for local roots;
 - RI-5 / D-18: approval to install the host mount service as a root systemd unit;
 - RI-8: D-52 `--internal` research networks, and `ip_unprivileged_port_start` in research containers (0 today);

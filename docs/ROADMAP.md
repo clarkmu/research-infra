@@ -191,7 +191,7 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 | Acceptance | Trash and restore in both modes; references and shares follow trash and restore; resumable uploads with interruption, conflicts and isolation of incomplete uploads |
 | Exclusions | Jupyter integration (RI-7); automatic purge and quotas (Q-34) |
 
-## RI-4: Mount planning and events (combined with RI-5 under the accelerated plan)
+## RI-4: Mount planning and events (combined with RI-5 under the accelerated plan). **Done (2026-12-11)**, pending operator review: `GET /v1/principals/{pid}/mount-plan` (D-84), events polled by the host (no push)
 
 | | |
 |---|---|
@@ -200,7 +200,7 @@ Developed in research-infra by **copying** the relevant Spark Chat modules (root
 | Acceptance | Every plan validates against `mount-plan.schema.json` and its cross-field rules; flag rules hold for all bases; membership, share and archive changes increment `grants_version` and emit events; plan for a disabled principal is empty |
 | Exclusions | Applying plans |
 
-## RI-5: Host mount service
+## RI-5: Host mount service. **Implemented (2026-12-11)**, pending operator review and approval to install: `hostmount/` (D-85, D-86); disposable emulated acceptance 48/48; unit and install/uninstall prepared, not installed; Keycloak principal-status source (D-87). Holder termination and the escalation ladder were dropped by operator directive
 
 | | |
 |---|---|

@@ -19,6 +19,6 @@
     "root": "/srv/ri-dev/state"
   },
   "views": {
-    "root": "/run/ri-dev/views"
+    "root": "/run/research-infra/views"
   }
 }

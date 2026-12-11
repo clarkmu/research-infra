@@ -69,7 +69,7 @@ services:
 
   api:
     # Built locally from storage/api.Dockerfile (base and wheels pinned by digest and hash).
-    image: ${RI_STORAGE_API_IMAGE:-ri-storage-api:0.4.0}
+    image: ${RI_STORAGE_API_IMAGE:-ri-storage-api:0.5.0}
     container_name: ${RI_MONGODB_PROJECT}-api
     labels:
       org.research-infra.env: ${RI_ENVIRONMENT}
@@ -97,6 +97,8 @@ services:
       RI_STORAGE_API_SHARING: ${RI_STORAGE_API_SHARING:-ref}
       RI_STORAGE_API_REF_SEARCH_SECONDS: ${RI_STORAGE_API_REF_SEARCH_SECONDS:-5}
       RI_STORAGE_API_TEST_FAULTS: ${RI_STORAGE_API_TEST_FAULTS:-}
+      RI_STORAGE_API_MOUNT_PLAN_TTL: ${RI_STORAGE_API_MOUNT_PLAN_TTL:-60}
+      RI_STORAGE_API_STATUS_SOURCE: ${RI_STORAGE_API_STATUS_SOURCE:-}
       RI_MONGODB_HOST: ${RI_MONGODB_PROJECT}-mongodb
       RI_MONGODB_DATABASE: ${RI_STORAGE_API_DATABASE:-research_storage}
       RI_MONGODB_PASSWORD_FILE: /run/secrets/mongodb-storage.password

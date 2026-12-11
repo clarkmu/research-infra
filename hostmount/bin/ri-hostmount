@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+"""research-infra host mount service CLI (RI-5): serve | teardown | client-add. See hostmount/README.md."""
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from research_hostmount.server import main  # noqa: E402
+
+sys.exit(main())

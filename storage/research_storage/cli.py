@@ -62,7 +62,8 @@ from .errors import StorageError
 STORAGE_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = STORAGE_DIR.parent
 COMPOSE = STORAGE_DIR / "compose.yaml"
-API_IMAGE = "ri-storage-api:0.4.0"
+API_IMAGE = "ri-storage-api:0.5.0"
+COMPOSE_KEYCLOAK = STORAGE_DIR / "compose.keycloak.yaml"
 EXIT_OK, EXIT_ERROR, EXIT_CONFIG, EXIT_UNAVAILABLE, EXIT_REFUSED = 0, 1, 2, 3, 4
 
 
@@ -181,7 +182,10 @@ class Db:
         api = cfg.env_extra(env, "RI_STORAGE_API_")
         api_allowed = {"RI_STORAGE_API_IMAGE", "RI_STORAGE_API_MEM_LIMIT", "RI_STORAGE_API_CPUS",
                        "RI_STORAGE_API_STATUS_MAX_AGE", "RI_STORAGE_API_SHARING", "RI_STORAGE_API_BIND",
-                       "RI_STORAGE_API_REF_SEARCH_SECONDS"}
+                       "RI_STORAGE_API_REF_SEARCH_SECONDS", "RI_STORAGE_API_MOUNT_PLAN_TTL",
+                       "RI_STORAGE_API_STATUS_SOURCE", "RI_STORAGE_API_KEYCLOAK_URL", "RI_STORAGE_API_KEYCLOAK_REALM",
+                       "RI_STORAGE_API_KEYCLOAK_CLIENT_ID", "RI_STORAGE_API_KEYCLOAK_SECRET_HOST_FILE",
+                       "RI_STORAGE_API_KEYCLOAK_NETWORK"}
         if environment == "acceptance":  # test-only knobs (the server refuses them elsewhere too)
             api_allowed |= {"RI_STORAGE_API_SOCKET_MODE", "RI_STORAGE_API_TEST_FAULTS", "RI_STORAGE_API_DATABASE"}
         unknown += sorted(set(api) - api_allowed)
@@ -235,7 +239,11 @@ class Db:
                 raise SystemExit(fail(EXIT_CONFIG, error=f"RI_STORAGE_API_BIND overlaps the {name} root"))
 
     def compose(self, *args, capture=False, check=True):
-        cmd = ["docker", "compose", "-f", str(COMPOSE), "--project-directory", str(STORAGE_DIR), *args]
+        files = ["-f", str(COMPOSE)]
+        if self.compose_env.get("RI_STORAGE_API_STATUS_SOURCE") == "keycloak":
+            # RI-4/5: the identity-service principal-status source (network + client secret)
+            files += ["-f", str(COMPOSE_KEYCLOAK)]
+        cmd = ["docker", "compose", *files, "--project-directory", str(STORAGE_DIR), *args]
         return subprocess.run(cmd, env=self.compose_env, check=check, text=True,
                               stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
 

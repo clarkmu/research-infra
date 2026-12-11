@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** proposed design (milestone RI-0), implemented progressively. Implemented: the identity service (RI-1); the storage engine with root validation and its MongoDB instance (RI-3a, §5, §10); the storage service's authorization model, metadata and Unix-socket API, development deployment only (RI-3b, §4, §11). Since then: stable references (RI-3c, §13) and the recoverable trash and resumable uploads (RI-3d, §14). No application is connected and no mount service exists yet.
+**Status:** proposed design (milestone RI-0), implemented progressively. Implemented: the identity service (RI-1); the storage engine with root validation and its MongoDB instance (RI-3a, §5, §10); the storage service's authorization model, metadata and Unix-socket API, development deployment only (RI-3b, §4, §11). Since then: stable references (RI-3c, §13), the recoverable trash and resumable uploads (RI-3d, §14), and mount plans with the host mount service and the Keycloak principal-status source (RI-4/5, `hostmount/README.md`, D-84 to D-87; the service is implemented but not installed). No application is connected.
 
 **Sources:**
 - the architecture audit, `~/code/agent-reports/research-infra/architecture-audit-2026-12-08T212607.md` (cited here as "audit §n");
@@ -250,6 +250,8 @@ Disable: principal-status mirror max age (proposed 60 s) bounds detection.
 ```
 
 With the proposed values the worst case is about 2 minutes, and about 3 minutes during a storage outage. This bound applies only if holder termination (D-11) is approved. Without it the bound is the server lifetime, so a hub `max_age` backstop is required (spike §11).
+
+**As implemented (RI-4/5, D-86, operator directive):** no holder termination. Withdrawal is an unmount retried on `EBUSY` for 2 s, then a lazy detach (logged); every later path access fails at once, while handles and working directories opened before survive until released (permission at time of access). Detection: storage events polled every 2 s, full reconciliation every 30 s; plan TTL 60 s.
 
 **What revocation can never recall:**
 - bytes already read;

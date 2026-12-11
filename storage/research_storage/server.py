@@ -25,6 +25,12 @@ Settings (environment; defaults are the container's paths):
   RI_STORAGE_API_SOCKET_MODE      0600 (0660; 0666 only in acceptance, for the peer test)
   RI_STORAGE_API_CLIENTS          /etc/ri-storage/clients.json
   RI_STORAGE_API_PRINCIPALS       /etc/ri-storage/principals.json   (synthetic source, RI-3b)
+  RI_STORAGE_API_STATUS_SOURCE    synthetic (default outside production) | keycloak (required in production)
+  RI_STORAGE_API_KEYCLOAK_URL     Keycloak base URL reachable from the container (keycloak source)
+  RI_STORAGE_API_KEYCLOAK_REALM   research
+  RI_STORAGE_API_KEYCLOAK_CLIENT_ID research-storage-status
+  RI_STORAGE_API_KEYCLOAK_SECRET_FILE /run/secrets/keycloak-status.secret (0600)
+  RI_STORAGE_API_MOUNT_PLAN_TTL   60 (seconds a mount plan stays valid, 10..600; RI-4)
   RI_STORAGE_API_STATUS_MAX_AGE   60 (seconds, 1..3600)
   RI_STORAGE_API_SHARING          ref | disabled (RI-3c; identity-pinned was retired, D-70)
   RI_STORAGE_API_REF_SEARCH_SECONDS 5 (bounded search for a moved object, 1..60)
@@ -52,7 +58,7 @@ from .api import SERVICE_VERSION, ApiSettings, StorageApi
 from .authz import Policy
 from .engine import StorageEngine
 from .outbox import Relay
-from .principals import StatusVerifier, SyntheticSource
+from .principals import KeycloakSource, StatusVerifier, SyntheticSource, read_secret_file
 from .service import ServiceSettings
 from .serviceauth import ClientRegistry
 
@@ -163,6 +169,9 @@ def settings_from_env(env: dict, environment: str) -> dict:
         raise cfg.ConfigError("RI_STORAGE_API_SHARING=identity-pinned was retired in RI-3c (D-70): use ref")
     if sharing not in ("ref", "disabled"):
         raise cfg.ConfigError("RI_STORAGE_API_SHARING must be ref or disabled")
+    status_source = get("RI_STORAGE_API_STATUS_SOURCE", "keycloak" if environment == "production" else "synthetic")
+    if status_source not in ("synthetic", "keycloak") or (environment == "production" and status_source != "keycloak"):
+        raise cfg.ConfigError("RI_STORAGE_API_STATUS_SOURCE must be keycloak in production (synthetic or keycloak elsewhere)")
     faults = {f for f in get("RI_STORAGE_API_TEST_FAULTS", "").split(",") if f}
     if faults and (environment != "acceptance" or not faults <= {"relay_disabled"}):
         raise cfg.ConfigError("RI_STORAGE_API_TEST_FAULTS is for acceptance only (relay_disabled)")
@@ -172,16 +181,21 @@ def settings_from_env(env: dict, environment: str) -> dict:
                   "workers": int(get("RI_STORAGE_API_WORKERS", "8")),
                   "port": int(get("RI_MONGODB_PORT", "27017")),
                   "ref_search": float(get("RI_STORAGE_API_REF_SEARCH_SECONDS", "5")),
-                  "upload_expiry": float(get("RI_STORAGE_API_UPLOAD_EXPIRY_SECONDS", str(7 * 86400)))}
+                  "upload_expiry": float(get("RI_STORAGE_API_UPLOAD_EXPIRY_SECONDS", str(7 * 86400))),
+                  "plan_ttl": int(get("RI_STORAGE_API_MOUNT_PLAN_TTL", "60"))}
     except ValueError:
         raise cfg.ConfigError("numeric RI_STORAGE_API_* / RI_MONGODB_PORT expected") from None
     if not 1 <= values["max_age"] <= 3600 or not 1 <= values["workers"] <= 64 or values["max_put"] < 1 \
-            or not 1 <= values["ref_search"] <= 60 or not 60 <= values["upload_expiry"] <= 90 * 86400:
+            or not 1 <= values["ref_search"] <= 60 or not 60 <= values["upload_expiry"] <= 90 * 86400 \
+            or not 10 <= values["plan_ttl"] <= 600:
         raise cfg.ConfigError("RI_STORAGE_API_* out of range")
     return {"socket": get("RI_STORAGE_API_SOCKET", "/run/ri-storage/api.sock"), "mode": modes[mode_text],
             "clients": get("RI_STORAGE_API_CLIENTS", "/etc/ri-storage/clients.json"),
             "principals": get("RI_STORAGE_API_PRINCIPALS", "/etc/ri-storage/principals.json"),
-            "sharing": sharing, "faults": faults, **values,
+            "sharing": sharing, "faults": faults, **values, "status_source": status_source,
+            "keycloak": {"url": get("RI_STORAGE_API_KEYCLOAK_URL", ""), "realm": get("RI_STORAGE_API_KEYCLOAK_REALM", "research"),
+                         "client_id": get("RI_STORAGE_API_KEYCLOAK_CLIENT_ID", "research-storage-status"),
+                         "secret_file": get("RI_STORAGE_API_KEYCLOAK_SECRET_FILE", "/run/secrets/keycloak-status.secret")},
             "mongo_host": env.get("RI_MONGODB_HOST", ""), "mongo_database": get("RI_MONGODB_DATABASE", "research_storage"),
             "mongo_user": get("RI_MONGODB_USER", "ri_storage"),
             "mongo_password_file": get("RI_MONGODB_PASSWORD_FILE", "/run/secrets/mongodb-storage.password")}
@@ -240,14 +254,22 @@ def main() -> int:
     started = time.monotonic()
     engine = StorageEngine(config, ServiceSettings(workers=settings["workers"], admission_wait=2.0))
     root = engine.start(wait=10.0)
-    source = SyntheticSource(settings["principals"])
+    if settings["status_source"] == "keycloak":
+        kc = settings["keycloak"]
+        try:
+            source = KeycloakSource(kc["url"], kc["realm"], kc["client_id"], read_secret_file(kc["secret_file"]))
+        except (OSError, ValueError) as exc:
+            return _refuse("status_source", type(exc).__name__ + ": " + str(exc)[:200])
+    else:
+        source = SyntheticSource(settings["principals"])
     statuses = StatusVerifier(repo, source, settings["max_age"])
     relay = Relay(repo, enabled="relay_disabled" not in settings["faults"])
     service = StorageApi(engine, repo, Policy(repo, statuses, storage_id), statuses, relay,
                          ApiSettings(storage_id=storage_id, environment=config["environment"],
                                      sharing=settings["sharing"], max_put_bytes=settings["max_put"],
                                      ref_search_seconds=settings["ref_search"],
-                                     upload_expiry_seconds=settings["upload_expiry"]),
+                                     upload_expiry_seconds=settings["upload_expiry"],
+                                     mount_plan_ttl_seconds=settings["plan_ttl"]),
                          source=source)
     service.check_binding()
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: research-storage internal API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Internal API of the research storage service. Operations without x-milestone are
     IMPLEMENTED (RI-3b, RI-3c, RI-3d; storage/research_storage/httpapi.py); operations marked
@@ -627,10 +627,21 @@ paths:
     get:
       tags: [mounts]
       operationId: getMountPlan
-      x-milestone: RI-4
+      x-milestone: RI-4 (implemented 0.5.0)
       summary: Desired mount state (derived authorization decision) for one principal
-      description: Only clients with the read_mount_plans capability (the host mount service) may call this. The response is computed fresh from the same decision point as every other route. The caller must not use it after valid_until.
-      parameters: [{name: principal_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}]
+      description: |
+        Only clients with the read_mount_plans capability (the host mount service) may call this.
+        Computed fresh from the same records the decision point uses (own Personal, Generated
+        and home; project membership, read-only when archived; active folder shares whose
+        reference is active and whose owner is active, re-verified first). File shares are not
+        mounted. An unknown or disabled principal, or one without the application's user role,
+        gets an authoritative EMPTY plan (everything is withdrawn). A principal status that
+        cannot be verified is 503 principal_status_unavailable. grants_version is the outbox
+        head (monotonic). The caller must not use a plan after valid_until
+        (RI_STORAGE_API_MOUNT_PLAN_TTL, default 60 s).
+      parameters:
+        - {name: principal_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}
+        - {name: application, in: query, required: false, description: 'The view application; its user role is required', schema: {$ref: '../schemas/common.schema.json#/$defs/application_id'}}
       responses:
         '200': {description: Plan, content: {application/json: {schema: {$ref: '../schemas/mount-plan.schema.json'}}}}
         default: {$ref: '#/components/responses/Error'}

@@ -34,16 +34,18 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from . import authz, layout, lifecycle, refs as refmod
 from . import safefs as fs
 from .errors import StorageError
-from .metadata import B64URL, HEX32, REF_ID, SCHEMA_VERSION, fs_path, iso, new_hex32, parse_iso, unb64
+from .metadata import B64URL, HEX32, REF_ID, SCHEMA_VERSION, b64, fs_path, iso, new_hex32, parse_iso, unb64
 from .outbox import new_event
 
 log = logging.getLogger("research_storage.api")
 
-SERVICE_VERSION = "0.4.0"
+SERVICE_VERSION = "0.5.0"
+MAX_PLAN_SHARES = 200   # folder shares planned per principal (RI-4)
 MAX_REFRESH = 50          # references re-verified for a recipient's path-addressed miss or listing
 MAX_MEMBERS = 500
 MAX_CHANGES = 100
@@ -63,6 +65,7 @@ class ApiSettings:
     ref_search_seconds: float = 5.0      # bounded search for a moved object inside its space
     upload_expiry_seconds: float = 7 * 86400.0   # RI-3d: unfinished uploads untouched this long expire
     max_open_uploads: int = 64                   # unfinished uploads per principal
+    mount_plan_ttl_seconds: int = 60             # RI-4: a mount plan's validity (host withdraws after it)
 
 
 # Per-request timing of authorization work (Server-Timing). The HTTP layer puts a fresh
@@ -126,6 +129,14 @@ def require_pid(value: str, field: str = "principal_id") -> str:
     if not isinstance(value, str) or not HEX32.fullmatch(value):
         raise StorageError("invalid_request", field)
     return value
+
+
+def mount_name(name: str) -> str:
+    """A display name as one mount-point component (RI-4): no '/', NUL or control
+    characters, never '.' or '..', at most 120 characters. Display only: never a source."""
+    name = "".join("_" if c == "/" or unicodedata.category(c) == "Cc" else c
+                   for c in unicodedata.normalize("NFC", name or "")).strip()[:120]
+    return "_" if name in ("", ".", "..") else name
 
 
 def strip(doc: dict, internal) -> dict:
@@ -881,6 +892,96 @@ class StorageApi:
     def invalidate_status(self, caller, principal_id: str) -> dict:
         caller.require("admin")
         return {"principal_id": principal_id, "invalidated": self.statuses.invalidate(principal_id)}
+
+    # -- mount plans (RI-4) -------------------------------------------------------------------------
+    def mount_plan(self, caller, principal_id: str, application: str | None) -> dict:
+        """The principal's desired native filesystem view (contract mount-plan): derived on
+        request from the same records ``Policy.access`` decides from, never stored. Only the
+        host mount service reads it (``read_mount_plans``); it applies the plan and never
+        decides. An inactive or unknown principal, or one without the application's ``user``
+        role, gets an authoritative **empty** plan (every mount is withdrawn); a status that
+        cannot be verified is ``principal_status_unavailable`` (the host keeps its last plan
+        until ``valid_until``, then withdraws delegated entries)."""
+        caller.require("read_mount_plans")
+        require_pid(principal_id)
+        if application is not None and not re.fullmatch(r"[a-z][a-z0-9-]{1,31}", application):
+            raise StorageError("invalid_request", "application")
+        self.require_bound()
+        at = time.time()
+        plan = {"principal_id": principal_id, "grants_version": max(1, self.repo.last_event_seq()),
+                "generated_at": iso(), "storage_id": self.settings.storage_id, "entries": []}
+        plan["valid_until"] = iso(datetime.fromtimestamp(at + self.settings.mount_plan_ttl_seconds, timezone.utc))
+        try:
+            status = self.statuses.current(principal_id)
+        except StorageError as exc:
+            if exc.code == "principal_not_active":
+                return plan
+            raise
+        if application is not None and "user" not in status.get("applications", {}).get(application, []):
+            return plan
+        entries, used = plan["entries"], set()
+
+        def entry(container_path, space_id, raw, identity, access, flags, basis):
+            key = f"{space_id}\0{b64(raw)}\0{access}\0{container_path}".encode("utf-8", "surrogateescape")
+            entries.append({"entry_id": "m_" + hashlib.sha256(key).hexdigest()[:32], "container_path": container_path,
+                            "source": {"space_id": space_id, "path": fs_path(raw), "identity": identity},
+                            "access": access, "required_flags": flags, "basis": basis})
+
+        def unique(prefix, name):
+            name = mount_name(name)
+            candidate, n = name, 1
+            while f"{prefix}/{candidate}" in used:
+                n += 1
+                candidate = f"{name} ({n})"
+            used.add(f"{prefix}/{candidate}")
+            return f"{prefix}/{candidate}"
+
+        own = {kind: self.repo.get_space(f"{kind}:{principal_id}") for kind in ("personal", "home", "generated")}
+        for kind, record in own.items():
+            if record is not None and record["physical"].get("storage_id") != self.settings.storage_id:
+                raise StorageError("invalid_configuration", "space_storage_id_mismatch")
+        if own["personal"]:
+            entry("Personal", own["personal"]["space_id"], b"", own["personal"]["physical"]["identity"], "rw",
+                  ["nosuid", "nodev"], {"kind": "own_personal"})
+        if own["generated"]:
+            entry("Generated", own["generated"]["space_id"], b"", own["generated"]["physical"]["identity"], "ro",
+                  ["ro", "nosuid", "nodev", "nosymfollow", "noexec"], {"kind": "own_generated"})
+        if own["home"]:
+            plan["home"] = {"space_id": own["home"]["space_id"], "identity": own["home"]["physical"]["identity"],
+                            "required_flags": ["nosuid", "nodev"]}
+        for project in sorted(self.repo.projects_for_member(principal_id), key=lambda p: (p["name"], p["project_id"])):
+            record = self.repo.get_space(project["space_id"])
+            if record is None or record["physical"].get("storage_id") != self.settings.storage_id:
+                continue
+            archived = bool(project.get("archived_at"))
+            entry(unique("Projects", project["name"]), project["space_id"], b"", record["physical"]["identity"],
+                  "ro" if archived else "rw",
+                  ["ro", "nosuid", "nodev", "nosymfollow"] if archived else ["nosuid", "nodev", "nosymfollow"],
+                  {"kind": "project_archived" if archived else "project_member", "project_id": project["project_id"]})
+        if self.settings.sharing == "ref":
+            shares = [s for s in self.repo.shares_to(principal_id) if s["state"] == "active" and s.get("ref_id")
+                      and s.get("kind") == "folder" and s.get("identity_binding") == "ref"]
+            refs = self.repo.get_refs([s["ref_id"] for s in shares])
+            for share in shares[:MAX_PLAN_SHARES]:
+                ref = refs.get(share["ref_id"])
+                owner = share["owner_principal_id"]
+                if (ref is None or ref["state"] != "active" or ref["kind"] != "directory"
+                        or ref["space_id"] != f"personal:{owner}" or ref.get("storage_id") != self.settings.storage_id
+                        or not self.statuses.is_active(owner)):
+                    continue
+                try:
+                    ref, _ = self.refs.resolve(ref)      # follow a native rename before planning
+                except StorageError as exc:
+                    if exc.code in ("storage_unavailable", "storage_timeout", "metadata_unavailable"):
+                        raise
+                    continue                             # unusable or unprovable: not mounted
+                raw = unb64(ref["last_path"]["raw"])
+                if not raw:
+                    continue
+                entry(unique(f"Shared/{owner}", raw.rsplit(b"/", 1)[-1].decode("utf-8", "replace")), ref["space_id"],
+                      raw, ref["identity"], "ro", ["ro", "nosuid", "nodev", "nosymfollow"],
+                      {"kind": "folder_share", "share_id": share["share_id"]})
+        return plan
 
     def events(self, caller, after: str | None, limit: int) -> dict:
         caller.require("read_events")

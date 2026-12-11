@@ -85,7 +85,8 @@ services:
     ports:
       # Loopback only. The address is fixed here on purpose and is not configurable.
       - "127.0.0.1:${RI_IDENTITY_HTTP_PORT}:8080"
-    networks: [db, edge]
+    # status (RI-4/5): internal network on which the storage API reads principal status
+    networks: [db, edge, status]
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,6 +115,11 @@ networks:
   # Database network: internal, no route outside the two containers.
   db:
     name: ${RI_IDENTITY_PROJECT}-db
+    internal: true
+    labels: *labels
+  # Internal (RI-4/5): Keycloak and the storage API only, for the read-only principal-status source.
+  status:
+    name: ${RI_IDENTITY_PROJECT}-status
     internal: true
     labels: *labels
   # Network carrying the loopback-published Keycloak port.

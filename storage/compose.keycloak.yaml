@@ -1,0 +1,24 @@
+# research-infra storage API: identity-service principal-status source (RI-4/5).
+#
+# Added by storage/bin/ri-storage (second -f file) only when RI_STORAGE_API_STATUS_SOURCE=keycloak.
+# The API joins the identity deployment's internal status network (no route outside Docker)
+# and reads the read-only service account secret written by `identity/bin/ri-identity configure`.
+services:
+  api:
+    environment:
+      RI_STORAGE_API_KEYCLOAK_URL: ${RI_STORAGE_API_KEYCLOAK_URL:?RI_STORAGE_API_KEYCLOAK_URL is required}
+      RI_STORAGE_API_KEYCLOAK_REALM: ${RI_STORAGE_API_KEYCLOAK_REALM:-research}
+      RI_STORAGE_API_KEYCLOAK_CLIENT_ID: ${RI_STORAGE_API_KEYCLOAK_CLIENT_ID:-research-storage-status}
+      RI_STORAGE_API_KEYCLOAK_SECRET_FILE: /run/secrets/keycloak-status.secret
+    secrets:
+      - keycloak-status.secret
+    networks: [db, identity]
+
+secrets:
+  keycloak-status.secret:
+    file: ${RI_STORAGE_API_KEYCLOAK_SECRET_HOST_FILE:?RI_STORAGE_API_KEYCLOAK_SECRET_HOST_FILE is required}
+
+networks:
+  identity:
+    name: ${RI_STORAGE_API_KEYCLOAK_NETWORK:?RI_STORAGE_API_KEYCLOAK_NETWORK is required}
+    external: true

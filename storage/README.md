@@ -11,7 +11,7 @@
 - the structured error model (`errors.py`, `docs/ARCHITECTURE.md` §10);
 - the MongoDB instance `research_storage` (`compose.yaml`, `mongodb/`), holding only the deployment binding.
 
-**Owns (RI-3b to RI-3d):** spaces, projects, membership and sharing grants with the single authorization point; stable references bound to physical identity (`research_storage/refs.py`, ARCHITECTURE §13); the recoverable trash and resumable uploads (`research_storage/lifecycle.py`). **Owns later:** Generated Results provenance (RI-6); mount plans (RI-4); the event outbox; the principal-status mirror.
+**Owns (RI-3b to RI-3d):** spaces, projects, membership and sharing grants with the single authorization point; stable references bound to physical identity (`research_storage/refs.py`, ARCHITECTURE §13); the recoverable trash and resumable uploads (`research_storage/lifecycle.py`). **Owns (RI-4/5):** mount plans (`api.py` `mount_plan`, `GET /v1/principals/{pid}/mount-plan`, D-84) read by the host mount service; the principal-status mirror from Keycloak (`principals.KeycloakSource`, D-87). **Owns later:** Generated Results provenance (RI-6).
 
 **Does not own:** the directory hierarchy or file contents (the filesystem does); mounting; container lifecycle; authentication.
 
@@ -89,7 +89,7 @@ The authorization service: `research_storage/{authz,principals,serviceauth,metad
 | Module | Role |
 |---|---|
 | `authz.py` | the decision point `Policy.access` and `engine_target` (grant narrowing, share pins) |
-| `principals.py` | the principal-status source interface, the synthetic source, and `StatusVerifier` (bounded mirror) |
+| `principals.py` | the principal-status sources (synthetic for dev/acceptance; `KeycloakSource`, RI-4/5) and `StatusVerifier` (bounded mirror) |
 | `serviceauth.py` | the client registry (token digests, capabilities, peer uids, expiry) and authentication |
 | `metadata.py` | the consistency model, the repository interface, and database-target refusal |
 | `mongorepo.py` | the PyMongo repository (`w=1, j=true`, schema verification) |
@@ -195,7 +195,7 @@ RI-3d (same commit): trash and restore (`FileSpace.trash/restore/purge`, `files_
 ## Limits (RI-3b)
 
 - ~~Sharing is identity-pinned (D-64)~~: since RI-3c sharing is bound to stable references (D-70, D-74).
-- Principal status comes from a synthetic registry (development); Keycloak is RI-8. Disabling takes effect within `max_age` (60 s) or at once after `POST /v1/principals/{id}/status/invalidate`.
+- Principal status comes from a synthetic registry in dev and acceptance; `RI_STORAGE_API_STATUS_SOURCE=keycloak` (required in production) reads Keycloak through the read-only `research-storage-status` client (second Compose file `compose.keycloak.yaml`, internal network `<identity project>-status`; live check `storage/scripts/keycloak_status_check.py`). Disabling takes effect within `max_age` (60 s) or at once after `POST /v1/principals/{id}/status/invalidate`.
 - Revocation applies to the next request; streams and copies already authorized complete (D-66). Mount withdrawal is RI-5.
 - In dev the client uid equals the data uid (D-57), so the token, not the peer uid, separates clients from research processes there.
 - ~~Uploads are single requests up to 64 MiB~~: RI-3d adds resumable uploads and the trash (the single-request PUT keeps its 64 MiB limit).

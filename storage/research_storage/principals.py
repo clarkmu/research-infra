@@ -16,11 +16,15 @@ a bounded age and verifies every delegated request against it:
 Service authentication never bypasses this: a valid service token proves only who the
 calling service is.
 
-**Source in RI-3b: synthetic.** ``SyntheticSource`` reads a registry file of synthetic
-principals that the operator edits with ``ri-storage principal``; mirror entries record
-``source: synthetic``. The Keycloak-backed source (a read-only ``view-users`` service
-account, the disable hook from research-admin) needs a change to the identity deployment
-and is part of the combined identity/storage acceptance in RI-8.
+**Sources.** ``SyntheticSource`` (RI-3b, development and acceptance only) reads a registry
+file of synthetic principals that the operator edits with ``ri-storage principal``; mirror
+entries record ``source: synthetic``. ``KeycloakSource`` (RI-4/5, for real application users)
+reads the identity service through a dedicated read-only service account
+(``research-storage-status``: realm-management ``query-users`` and ``view-users`` only): the
+account carrying the immutable ``principal_id`` attribute, ``enabled`` as the status, and the
+directly assigned client roles as application access (an application id is the Keycloak
+``clientId``). Mirror entries record ``source: identity-service``. Two accounts with one
+``principal_id``, or any unexpected answer, fail closed (``SourceUnavailable``).
 """
 from __future__ import annotations
 
@@ -28,6 +32,11 @@ import json
 import os
 import re
 import stat
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime
 from typing import Callable
 
@@ -101,6 +110,114 @@ class SyntheticSource:
             return None
         except SourceUnavailable as exc:
             return str(exc) or "unavailable"
+
+
+class KeycloakSource:
+    """Principal status from the identity service (Keycloak admin REST, read only).
+
+    ``url`` is the Keycloak base URL reachable from the service (no trailing slash), ``secret``
+    the service account's client secret. One token is cached until shortly before it expires.
+    ``opener`` is injectable for offline tests."""
+
+    kind = "identity-service"
+
+    def __init__(self, url: str, realm: str, client_id: str, secret: str, *, timeout: float = 5.0, opener=None):
+        if not re.fullmatch(r"https?://[A-Za-z0-9.:\[\]_-]+(/[A-Za-z0-9._~/-]*)?", url or "") or url.endswith("/"):
+            raise ValueError("keycloak url")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", realm or "") or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", client_id or ""):
+            raise ValueError("keycloak realm or client id")
+        if not secret:
+            raise ValueError("keycloak client secret")
+        self.url, self.realm, self.client_id, self._secret = url, realm, client_id, secret
+        self.timeout = timeout
+        self._open = opener or urllib.request.urlopen
+        self._token, self._token_until = None, 0.0
+        self._lock = threading.Lock()
+
+    def _request(self, method: str, url: str, *, data: dict | None = None, token: str | None = None):
+        body = urllib.parse.urlencode(data).encode() if data is not None else None
+        req = urllib.request.Request(url, data=body, method=method)
+        if body is not None:
+            req.add_header("Content-Type", "application/x-www-form-urlencoded")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        req.add_header("Accept", "application/json")
+        try:
+            with self._open(req, timeout=self.timeout) as resp:
+                if resp.status != 200:
+                    raise SourceUnavailable(f"http_{resp.status}")
+                return json.loads(resp.read(4 << 20))
+        except urllib.error.HTTPError as exc:
+            raise SourceUnavailable(f"http_{exc.code}") from None
+        except (OSError, ValueError) as exc:
+            raise SourceUnavailable(type(exc).__name__) from None
+
+    def _bearer(self) -> str:
+        with self._lock:
+            if self._token and time.monotonic() < self._token_until:
+                return self._token
+            doc = self._request("POST", f"{self.url}/realms/{self.realm}/protocol/openid-connect/token",
+                                data={"grant_type": "client_credentials", "client_id": self.client_id,
+                                      "client_secret": self._secret})
+            if not isinstance(doc, dict) or not isinstance(doc.get("access_token"), str):
+                raise SourceUnavailable("token_response")
+            self._token = doc["access_token"]
+            self._token_until = time.monotonic() + max(5, int(doc.get("expires_in", 60)) - 30)
+            return self._token
+
+    def fetch(self, principal_id: str) -> dict | None:
+        if not HEX32.fullmatch(principal_id or ""):
+            return None
+        admin = f"{self.url}/admin/realms/{self.realm}"
+        token = self._bearer()
+        query = urllib.parse.urlencode({"q": f"principal_id:{principal_id}", "exact": "true",
+                                        "briefRepresentation": "false", "max": "3"})
+        users = self._request("GET", f"{admin}/users?{query}", token=token)
+        if not isinstance(users, list):
+            raise SourceUnavailable("users_response")
+        users = [u for u in users if isinstance(u, dict)
+                 and (u.get("attributes") or {}).get("principal_id") == [principal_id]]
+        if not users:
+            return None
+        if len(users) > 1:
+            raise SourceUnavailable("duplicate_principal_id")
+        user = users[0]
+        if not isinstance(user.get("id"), str) or not re.fullmatch(r"[0-9a-f-]{36}", user["id"]):
+            raise SourceUnavailable("user_id")
+        mappings = self._request("GET", f"{admin}/users/{user['id']}/role-mappings", token=token)
+        applications = {}
+        for client, mapping in ((mappings or {}).get("clientMappings") or {}).items():
+            if not APP_RE.fullmatch(client):
+                continue
+            roles = sorted({r.get("name") for r in mapping.get("mappings", []) if isinstance(r, dict)
+                            and isinstance(r.get("name"), str) and ROLE_RE.fullmatch(r["name"])})
+            if roles:
+                applications[client] = roles
+        return {"status": "active" if user.get("enabled") is True else "disabled", "applications": applications}
+
+    def check(self) -> str | None:
+        try:
+            self._bearer()
+            return None
+        except SourceUnavailable as exc:
+            return str(exc) or "unavailable"
+
+
+def read_secret_file(path: str) -> str:
+    """A 0600 file holding one secret (or KEY=value lines; the first value is used)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_size > 4096:
+            raise ValueError("secret file must be a regular file, mode 0600 or stricter")
+        text = os.read(fd, 4096).decode()
+    finally:
+        os.close(fd)
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line.split("=", 1)[1].strip() if "=" in line else line
+    raise ValueError("secret file is empty")
 
 
 class StatusVerifier:

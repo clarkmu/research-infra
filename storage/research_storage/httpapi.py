@@ -584,6 +584,11 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
         only_query(request, set())
         return ok(service.invalidate_status(caller, principal_id))
 
+    @app.get("/v1/principals/{principal_id}/mount-plan")
+    def mount_plan(request: Request, principal_id: str, caller=Depends(caller_dep)):
+        only_query(request, {"application"})
+        return ok(service.mount_plan(caller, principal_id, request.query_params.get("application")))
+
     @app.get("/v1/events")
     def events(request: Request, caller=Depends(caller_dep)):
         only_query(request, {"after", "limit"})

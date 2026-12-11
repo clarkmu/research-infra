@@ -1,0 +1,27 @@
+# research-infra host mount service (RI-5). Installed only by hostmount/deploy/install.sh, with
+# operator approval (D-18). Runs as root in the HOST mount namespace.
+[Unit]
+Description=research-infra host mount service (RI-5)
+Documentation=file:///usr/local/lib/research-infra/hostmount/current/hostmount/README.md
+After=local-fs.target remote-fs.target network-online.target docker.service
+Wants=remote-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/research-infra/hostmount/current/hostmount/bin/ri-hostmount serve --env /etc/research-infra/hostmount.env
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+# Unix socket only, no network (seccomp and cgroup BPF: neither creates a namespace).
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+# Deliberately NO namespace sandboxing (PrivateTmp, ProtectSystem, ProtectHome, ReadWritePaths,
+# PrivateDevices, PrivateNetwork, PrivateMounts, MountFlags, TemporaryFileSystem, ...): each of
+# them gives the service its own mount namespace, and its mounts would then never reach the
+# host's views or the research containers. Stopping the service leaves views mounted; a restart
+# recovers them (hostmount/README.md).
+
+[Install]
+WantedBy=multi-user.target

@@ -318,6 +318,11 @@ class FakeRepository:
             if doc:
                 doc["pending_events"] = [e for e in doc["pending_events"] if e["event_id"] not in set(event_ids)]
 
+    def last_event_seq(self):
+        self._check()
+        with self.lock:
+            return self.seq
+
     def events_after(self, seq, limit):
         self._check()
         with self.lock:

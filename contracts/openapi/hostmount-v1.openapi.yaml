@@ -1,15 +1,18 @@
 openapi: 3.1.0
 info:
   title: research-hostmount local API
-  version: 0.1.0-draft
+  version: 0.1.0
   description: |
-    PROPOSED contract (milestone RI-0). Not implemented. Not accepted until the host-level
-    propagation test (RI-2) passes.
+    Implemented in RI-4/5 (hostmount/research_hostmount). Validated in a disposable emulated
+    host namespace; the kernel mechanism is the one RI-2 validated on the real host.
 
     The host mount service is a small root process in the host mount namespace. It never
     enters container namespaces in the preferred (propagation) model. Its API is a Unix
-    socket. It accepts the spawner (view lifecycle) and the storage service (reconcile
-    pokes), each identified by a bearer token plus SO_PEERCRED uid.
+    socket. Callers are identified by a bearer token plus their SO_PEERCRED uid
+    (registered with `ri-hostmount client-add`); capability `views` (the spawner: view
+    lifecycle and pokes) or `reconcile` (pokes only). It learns authorization changes by
+    polling the storage service's events (read_events) and reconciles periodically; there
+    is no push from storage.
 
     It makes NO authorization decisions. It applies the storage service's mount plan,
     verifies source identity and effective flags, and reports observed state.
@@ -23,6 +26,7 @@ paths:
     get:
       operationId: getHealth
       security: []
+      description: No token needed (peer still connects through the 0600/0660 socket).
       responses:
         '200': {description: Health, content: {application/json: {schema: {$ref: '../schemas/health.schema.json'}}}}
   /v1/views:
@@ -40,9 +44,16 @@ paths:
         substituted.
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, required: [principal_id, application], properties: {principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}, application: {$ref: '../schemas/common.schema.json#/$defs/application_id'}}, additionalProperties: false}}}
+        content: {application/json: {schema: {type: object, required: [principal_id, application], properties: {principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}, application: {$ref: '../schemas/common.schema.json#/$defs/application_id'}, home_container_path: {description: 'Where the spawner binds the home (default /home/student)', type: string, pattern: '^/home/[a-z][a-z0-9_-]{0,31}$'}}, additionalProperties: false}}}
       responses:
-        '201': {description: View, content: {application/json: {schema: {$ref: '../schemas/mount-view.schema.json'}}}}
+        '201': {description: 'View with binds. Errors: 403 principal_not_permitted (empty plan: inactive, unknown, or no user role for the application); 503 storage_unavailable, plan_unavailable, attach_failed; 507 scratch_capacity', content: {application/json: {schema: {$ref: '../schemas/mount-view.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: listViews
+      summary: Live views, optionally of one principal (a restarted spawner finds its views)
+      parameters: [{name: principal_id, in: query, required: false, schema: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}]
+      responses:
+        '200': {description: Views, content: {application/json: {schema: {type: object, required: [views], properties: {views: {type: array, items: {$ref: '../schemas/mount-view.schema.json'}}}}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/views/{view_id}/container:
     put:
