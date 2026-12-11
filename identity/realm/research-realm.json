@@ -76,7 +76,7 @@
     {
       "clientId": "spark-chat-test",
       "name": "spark-chat-test (synthetic)",
-      "description": "SYNTHETIC test client standing in for Spark Chat (RI-1a/RI-1b). Not an application integration; nothing listens on its redirect URI. Authorization is the relying party's role check (clients/oidc_rp.py, decision D-34).",
+      "description": "SYNTHETIC test client for Spark Chat: relying party at 127.0.0.1:18101 (tests) and the INT-1 isolated Spark Chat integration (127.0.0.1:15180). Authorization is the relying party's role check (D-34).",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -91,12 +91,13 @@
       "fullScopeAllowed": false,
       "baseUrl": "http://127.0.0.1:18101/",
       "redirectUris": [
-        "http://127.0.0.1:18101/callback"
+        "http://127.0.0.1:18101/callback",
+        "http://127.0.0.1:15180/api/auth/oidc/callback"
       ],
       "webOrigins": [],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://127.0.0.1:18101/",
+        "post.logout.redirect.uris": "http://127.0.0.1:18101/##http://127.0.0.1:15180/",
         "oauth2.device.authorization.grant.enabled": "false",
         "oidc.ciba.grant.enabled": "false",
         "standard.token.exchange.enabled": "false",

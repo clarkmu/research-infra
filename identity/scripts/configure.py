@@ -108,6 +108,15 @@ def migrate(a: kc.Admin):
             rep["description"] = c["description"]
             a.call("PUT", f"{R}/clients/{rep['id']}", rep)
             change(f"client {c['clientId']}: description")
+        # INT-1: application redirect and post-logout URIs follow the realm file exactly.
+        want_logout = c.get("attributes", {}).get("post.logout.redirect.uris")
+        if sorted(rep.get("redirectUris", [])) != sorted(c["redirectUris"]) or \
+                rep.get("attributes", {}).get("post.logout.redirect.uris") != want_logout:
+            rep["redirectUris"] = list(c["redirectUris"])
+            if want_logout is not None:
+                rep.setdefault("attributes", {})["post.logout.redirect.uris"] = want_logout
+            a.call("PUT", f"{R}/clients/{rep['id']}", rep)
+            change(f"client {c['clientId']}: redirect URIs {c['redirectUris']}")
         for role in desired["roles"]["client"][c["clientId"]]:
             live = a.get(f"{R}/clients/{rep['id']}/roles/{q(role['name'])}")
             if live.get("description") != role["description"]:
