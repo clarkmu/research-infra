@@ -60,7 +60,7 @@ flowchart LR
 | Component | Directory | Runs as | Responsibilities | Explicitly not responsible for |
 |---|---|---|---|---|
 | **Identity service** | `identity/` | Keycloak and PostgreSQL containers (Compose); `research-admin` CLI on the host | Authentication (local, later UNC broker); principals and `principal_id`; identity links; application access (client roles); sessions, logout, brute-force protection; disable with revocation hooks | Storage authorization; application data; per-application configuration |
-| **Storage service** | `storage/` | One container as the research data UID holding the configured persistent root (NAS or local) and a Unix socket. RI-3b runs it with **no** capabilities (`cap_drop: ALL`); `CAP_DAC_READ_SEARCH` is added only if RI-3c needs `open_by_handle_at` | Root validation (fail closed); provisioning of space directories; file operations through the API; stable references bound to physical identity; projects, membership, shares; the single authorization decision point; centralized trash; Generated Results storage and provenance; mount plans (derived); event outbox; principal-status mirror | The hierarchy or contents of files (the NAS owns these); mounting; stopping containers; authentication |
+| **Storage service** | `storage/` | One container as the research data UID holding the configured persistent root (NAS or local) and a Unix socket. It runs with **no** capabilities (`cap_drop: ALL`); RI-3c found moved objects without `open_by_handle_at` and decided against `CAP_DAC_READ_SEARCH` (§13.4, D-72) | Root validation (fail closed); provisioning of space directories; file operations through the API; stable references bound to physical identity; projects, membership, shares; the single authorization decision point; centralized trash; Generated Results storage and provenance; mount plans (derived); event outbox; principal-status mirror | The hierarchy or contents of files (the NAS owns these); mounting; stopping containers; authentication |
 | **Host mount service** | `hostmount/` | Root systemd service in the host mount namespace (no network, Unix socket only) | Per-container view directories; attaching and detaching native mounts with flags applied atomically; source identity checks; verification of effective flags in container `mountinfo`; reconciliation of desired against observed state; holder scans; the bounded-staleness escalation | Any authorization decision; Docker lifecycle; container creation |
 | **Shared contracts** | `contracts/` | — | JSON Schemas, OpenAPI, examples; validated offline | Runtime code |
 | **Integration clients** | `clients/` | Vendored into applications at integration time | Single-file storage and hostmount clients; a Jupyter Server extension (symlink-safe ContentsManager guard, delete to the service trash, checkpoint relocation, friendly EROFS) | Becoming a shared runtime package |
@@ -74,13 +74,13 @@ Each fact has exactly one authority. Everything else is a cache, a mirror or an 
 | Fact | Authority | Derived or cached copies (and their bound) |
 |---|---|---|
 | File **contents**, **names**, **directory hierarchy**, existence | **NAS filesystem** | References' `last_path`, `snapshot` and `sha256` (verified at use). There is no database tree, ever (audit §8A). |
-| Physical identity of an object | NAS (`name_to_handle_at`) | `identity` recorded in references, shares, trash entries and spaces, compared at every use; a mismatch means deny |
+| Physical identity of an object | NAS (`name_to_handle_at`) | `identity` recorded in references, shares, trash entries and spaces, compared at every use on the handle's object part (§13.3); a mismatch means deny |
 | Principal existence, username, status | Identity service (Keycloak user plus the `principal_id` attribute) | `principal-status` mirror in storage and hostmount (`max_age_seconds` ≤ 60 proposed; disable hook invalidates); applications' local user mirrors |
 | Authentication identities and links | Identity service | none |
 | Application access and roles | Identity service (client roles) | Token claims, valid until token expiry |
 | Spaces, projects, membership, roles, archive | Storage service (`research_storage`) | `grants_version` in mount plans and views |
 | Sharing grants | Storage service | none |
-| Reference to physical-identity binding | Storage service (`file_refs`) | none; it is never authoritative for existence |
+| Reference to physical-identity binding, reference state | Storage service (`file_refs`, RI-3c) | `last_path` is a cache of the last *verified* location, corrected at use (§13); the reference is never authoritative for existence, name or position |
 | Trash journal | Storage service | none. The physical trashed bytes are on the NAS. |
 | Generated artifact provenance | Producing application for run records; storage service for stored outputs and publications | `.provenance.json` manifest beside the outputs (read-only) |
 | **Desired** mount state | **None stored.** The mount plan is computed on request from the rows above and bounded by `valid_until`. | Last plan held by hostmount until `valid_until` |
@@ -146,7 +146,7 @@ $RI_STORAGE_ROOT/                        validated root (marker .research-storag
 - **Operations:** list (per-item `supported` and reason), metadata, streamed read, create file (staged, published by `linkat`), make directory, rename, move, copy (`copy_file_range`, staged, published without replace), capacity, availability, staging sweep, provisioning.
 - **No-replace everywhere:** `renameat2(RENAME_NOREPLACE)` where the filesystem supports it (local ext4); on the NAS (NFSv3, no `RENAME_NOREPLACE`) files move by `link` + verified `unlink` and directories by reserve-then-replace (D-55). Conflicts return `already_exists`; nothing is ever overwritten.
 - **Safety:** paths are bytes, validated syntactically (no absolute path, `.`, `..`, empty component, NUL, reserved names), then opened one component at a time with `O_PATH|O_NOFOLLOW`; symlinks, special files, multiply linked files and mount crossings are unsupported items. Torn reads and copies are detected by a size/mtime/ctime snapshot.
-- **Not yet:** authorization (RI-3b) and stable identity (RI-3c). The engine's space ids (`personal:<pid>`, …) and `expect=` parameter are the hooks those milestones attach to.
+- **Added later:** authorization (RI-3b, §11) and stable identity (RI-3c, §13). The engine's space ids (`personal:<pid>`, …) and `expect=` parameter are the hooks those milestones attach to.
 
 - This keeps Spark Chat's existing `users/<_id>` and `projects/<id>` naming, so adopting the existing root needs no renames (audit §14 decision 7).
 - Trash and staging are siblings of the mounted directory. A trash move is a rename on the same export, which never copies and disappears from every container immediately.
@@ -287,7 +287,7 @@ sequenceDiagram
 - **Research containers must never reach the NAS over the network** (spike I10, I11). That is a required control, not defence in depth, and every research network must be checked for it.
 - **The trusted computing base** grows by:
   - the host mount service (root, mount namespace operations);
-  - the storage service's `CAP_DAC_READ_SEARCH` (`open_by_handle_at`).
+  - the storage service, which holds the data uid's access to the persistent root but **no** capabilities (RI-3c measured that `CAP_DAC_READ_SEARCH` would reach every inode of the filesystem behind a bind mount, §13.4).
 
   Both are kept small, on Unix sockets only, with no network.
 - **Project collaborators are a trust relationship.** `nosymfollow` and the ContentsManager guard stop the symlink attacks. They do not stop a collaborator planting a malicious notebook. This is documented.
@@ -311,7 +311,7 @@ Every storage failure is one `StorageError` with a stable `code` and one of nine
 Most codes carry a more specific message (for example `already_exists`: "An item with that name already exists in this folder."); `not_found` always uses the category message.
 
 - Messages never contain host paths, credentials, mount sources or metadata the caller may not see; the internal `reason` goes only to logs (`to_log()`). A unit test checks every code.
-- `access_revoked` exists for RI-3b. In RI-3a nothing produces it, because nothing authorizes yet.
+- `access_revoked` is produced since RI-3c, on reference routes only, for a recipient whose only grant to that reference was revoked (§13.6). Path routes keep answering `not_found`.
 
 **Frontend requirement** (recorded now, implemented at integration; no frontend changes in RI-3a):
 - When an item cannot be opened because it is missing or no longer shared, show **"File not available. Access may have been revoked."**
@@ -390,40 +390,42 @@ RI-3b's source is **synthetic** (`kind: synthetic`, a 0600 JSON registry managed
 
 ### 11.5 Metadata and consistency (MongoDB 8.0 standalone, no transactions)
 
-Collections (validators and indexes in `storage/mongodb/collections.json`, applied by `ri-storage db configure`, verified by the service at startup; schema version 2):
+Collections (validators and indexes in `storage/mongodb/collections.json`, applied by `ri-storage db configure`, verified by the service at startup; schema version 3 since RI-3c):
 
 | Collection | Holds | Key indexes |
 |---|---|---|
 | `deployment` | the binding to `storage_id` and the schema version | — |
 | `spaces` | one immutable record per space: kind, owner or project, the space directory's physical identity | `_id` = space id |
 | `projects` | name, members and roles, `grants_version`, archive, pending events | `members.principal_id`; with an `Idempotency-Key` the `_id` is derived from (principal, key), so a retry cannot create a second project |
-| `shares` | owner, recipient, target path **and** identity, state, pending events | (recipient, space, state); (owner, state); one active grant per (target path, recipient), unique partial on `state: active` |
+| `shares` | owner, recipient, `ref_id` (RI-3c), a creation snapshot of the target, state, pending events | (recipient, space, state); (owner, state); one active `ref` grant per (reference, recipient), unique partial; (`ref_id`, state). The RI-3b index on (target path, recipient) is dropped by `configure` (`drop_indexes`) |
+| `file_refs` (RI-3c) | references: space, kind, last verified location, physical identity, object key, state and reason, `version`, last 20 transitions, pending events | one active reference per (space, object key), unique partial; (space, location key) for prefix rewrites after an API rename; pending events |
 | `principal_status` | the bounded status mirror | `_id` = principal id |
 | `outbox` | published events (`_id` = event id, `seq` unique) | `seq` |
 
 Each change is one single-document write (atomic in MongoDB): the new state **and** its events, embedded as `pending_events` in the same document. That write is the commit point; a relay then copies the events to `outbox` (idempotent, keyed by event id) and removes them from the document. A crash between the two leaves events pending, never lost or duplicated; the relay sweeps every 2 s and `ri-storage authz reconcile` runs it on demand and reports inconsistencies. Membership updates use compare-and-swap on `grants_version`. Project creation writes the space record before the project document (an orphan space record grants nothing and is reported). Writes use `w=1, j=true`. Duplicate requests are idempotent: provisioning, project creation with an `Idempotency-Key`, identical shares, repeated revocation. A replica set (for transactions or change streams) is not introduced; see the operator checkpoints.
 
-### 11.6 Sharing within the RI-3b identity limits
+### 11.6 Sharing bound to stable references (RI-3c)
 
-RI-3c's stable references do not exist yet, so a path-based share could silently transfer to whatever later occupies the path. RI-3b therefore pins every grant (`identity_binding: pinned_path`) to the path **and** the object's kernel handle when shared, and checks the handle on the very descriptor the operation uses:
+Every grant is `identity_binding: ref`: it names a stable reference (§13) to one file or folder in the owner's Personal space. The decision point treats the reference's **last verified location** as the grant's scope and its **identity** as the pin that `engine_target` checks on the operation's own descriptor:
 
-- **renamed or moved** object: absent at the path, so `not_found` for the recipient; renaming it back restores access, since it is the same object;
-- **replaced** object (a new folder, or an editor saving through a new inode): `identity_mismatch` in the operation. The grant becomes `suspended` (`target_identity_mismatch`), the recipient gets `not_found`, and the owner must share again explicitly;
-- the same check closes the window between decision and operation (acceptance: hundreds of reads under concurrent replacement never returned the replacement's bytes).
+- **renamed or moved within the Personal space** (through the API or natively): the grant follows the object. API moves update the reference at once; a native move is found the next time the reference is resolved (a recipient's path-addressed miss, `GET /v1/shares`, any `/v1/refs` request, `reconcile --verify-refs`);
+- **replaced** (an editor's save through a new inode, delete and recreate, a new folder at the old path): the reference becomes `suspended` (`identity_mismatch`) and its grants `suspended` (`target_identity_mismatch`). The new object is never served. The owner may re-confirm the reference and resume the grants (§13.5);
+- **deleted, or moved out of the space** (to a project, natively elsewhere): the reference becomes `missing` (`not_found` / `moved_out`) and its grants `suspended` (`target_missing`). A grant never follows an object into a space with other owners or members;
+- the descriptor check still closes the window between decision and operation (acceptance: under 20 000 concurrent rename swaps and 200 editor saves, no byte of another object was served).
 
-This is fail-closed, not durable sharing. It is enabled only with `RI_STORAGE_API_SHARING=identity-pinned`, which the service refuses in production. RI-3c adds `identity_binding: ref` grants (rename-following, by handle) alongside, and migrates explicitly. Spaces are bound the same way: a replaced space directory is `invalid_configuration`, never silently re-bound.
+A grant whose reference is not `active`, belongs to another storage deployment or no longer exists grants nothing, whatever the grant document says; updating the grant's own state is a follow-up (§13.7). RI-3b `pinned_path` grants grant nothing and are revoked by an explicit, scoped procedure (D-70). `RI_STORAGE_API_SHARING` is `ref` (default) or `disabled`; the retired `identity-pinned` value is refused. Spaces stay bound to their directory's identity: a replaced space directory is `invalid_configuration`, never silently re-bound.
 
 ### 11.7 Revocation and listings
 
 Every request is authorized anew, so revocation, membership removal, archive and principal disable take effect **for the next request**. They do not recall bytes already read, and they do not interrupt a stream or copy that was authorized and opened before the change; acceptance demonstrates both and claims no immediate interruption. Native file-handle invalidation and mount withdrawal are RI-5 (§7). Listings are never cached by the service. A listing a client took before an authorization change is stale: the next item request on it returns `not_found` with the standard message, and the frontend refreshes the listing (§10).
 
-### 11.8 Errors added in RI-3b
+### 11.8 Errors added in RI-3b and RI-3c
 
-All map onto the nine categories of §10: `unauthenticated` and `credentials_expired` (401); `client_not_permitted`, `principal_not_active`, `application_not_permitted`, `recipient_not_eligible` (403, `access_denied`); `principal_status_unavailable` and `metadata_unavailable` (503, retryable); `last_owner` (409); `invalid_request` (400); `payload_too_large` (413). A revoked or never-granted item is `not_found`, never `access_revoked`, so revocation discloses nothing (`access_revoked` stays reserved). Responses carry `X-Request-Id`, `Cache-Control: no-store` and `Server-Timing`; one JSON log line per request records the client, peer uid, principal, route, status and error code, never tokens or paths.
+All map onto the nine categories of §10: `unauthenticated` and `credentials_expired` (401); `client_not_permitted`, `principal_not_active`, `application_not_permitted`, `recipient_not_eligible` (403, `access_denied`); `principal_status_unavailable` and `metadata_unavailable` (503, retryable); `last_owner` (409); `invalid_request` (400); `payload_too_large` (413). On path-addressed routes a revoked or never-granted item is `not_found`, so revocation discloses nothing. RI-3c adds, on reference routes only (§13.6): `reference_missing` (404, `file_unavailable`), `reference_suspended` (409, `identity_mismatch`), `reference_unverifiable` (503, retryable), and produces `access_revoked` (403) for a recipient whose only grant to that reference was revoked. Responses carry `X-Request-Id`, `Cache-Control: no-store` and `Server-Timing`; one JSON log line per request records the client, peer uid, principal, route, status and error code, never tokens or paths.
 
 ### 11.9 Authorization-change events
 
-`project.member_added`, `project.member_removed`, `project.role_changed`, `project.archived`, `project.unarchived`, `share.created`, `share.revoked`, `share.suspended` (`contracts/schemas/event.schema.json`): stable `event_id`, `occurred_at`, actor, subject and `grants_version`. Polled through `GET /v1/events` (`read_events` capability) in commit order, at-least-once (consumers deduplicate by `event_id`), replayable from any cursor. No consumer exists in RI-3b. RI-4 uses them to trigger mount reconciliation, and the decision always comes from re-reading authority, never from the event.
+`project.member_added`, `project.member_removed`, `project.role_changed`, `project.archived`, `project.unarchived`, `share.created`, `share.revoked`, `share.suspended`, and since RI-3c `share.resumed`, `ref.created`, `ref.relocated`, `ref.suspended`, `ref.missing`, `ref.reconfirmed` (`contracts/schemas/event.schema.json`; `subject.ref_id`): stable `event_id`, `occurred_at`, actor, subject and `grants_version`. Events carry no paths. Polled through `GET /v1/events` (`read_events` capability) in sequence order, at-least-once (consumers deduplicate by `event_id`), replayable from any cursor. RI-3c fixed a sequence defect: a timed-out outbox insert that committed late could appear *behind* a consumer's cursor; a number is now never assigned while a lower one has an unknown outcome (D-77). No consumer exists in RI-3b. RI-4 uses them to trigger mount reconciliation, and the decision always comes from re-reading authority, never from the event.
 
 ## 12. Future: administrator-defined custom directories (not implemented)
 
@@ -438,3 +440,90 @@ Later, administrators will define **custom directories** (for example "Course 10
 - read-only versus read-write is the grant `level` the matrix already uses, and the same rule makes mounts read-only (RI-4, RI-5).
 
 Administration, group management, UI and JupyterLab presentation are deferred (ROADMAP).
+
+## 13. Stable file identity and references (implemented in RI-3c)
+
+### 13.1 What identifies what
+
+| Concept | Where | Authority and use |
+|---|---|---|
+| **Logical reference** | `ref_id` (`f_` + 20 hex), `file_refs` | Durable name an application stores (a share today; attachments and provenance later). Created lazily, never for every file: no inventory |
+| **Physical identity** | `identity` (kernel handle from `name_to_handle_at`, with `fsid` and `inode` as corroboration) | The object itself. Compared on its *object part* (§13.3). Never a path, a name, an inode number or a content hash alone |
+| **Current location** | the filesystem; `last_path` is the last *verified* location | Corrected whenever the object is found elsewhere; never trusted without a handle check |
+| **Storage root identity** | `storage_id`, root marker and root handle (D-56) | A reference belongs to one deployment; another deployment's reference grants and resolves nothing |
+| **Space ownership** | `space_id` and the space record (D-65) | The reference's authorization boundary: it never follows an object out of its space |
+| **Reference state** | `state` + `state_reason`: `active`; `suspended`/`identity_mismatch`; `missing`/`not_found` or `moved_out`; `trashed` (RI-3d) | Non-active states are sticky: only the owner's re-confirmation reactivates |
+| **Authorization state** | grants (`shares`), projects, ownership; decided by `Policy.access` | A reference grants nothing by itself. Every use is decided on the reference's current location |
+
+### 13.2 Resolution
+
+`refs.References.resolve` → `engine.resolve_ref` → `Ops.resolve_ref`:
+
+1. open `last_path` with the no-follow walk from the space's bound directory and compare the handle on that descriptor: equal → **verified** (no write);
+2. otherwise search the space for the object: directories along the old path first (deepest first), then breadth-first, comparing each entry's `d_ino` with the recorded inode and, only for those, opening the entry without following and comparing its handle (`safefs.locate`). Symlinks are never followed, mount crossings never entered, reserved names skipped. Bounded: 5 s (`RI_STORAGE_API_REF_SEARCH_SECONDS`), 20 000 directories, 500 000 entries, checked between directories and every 1 024 entries within one (a single huge directory cannot outlast the bound);
+3. found → **relocated** (`last_path` updated by compare-and-set, `ref.relocated`). Not found → a second, independent pass confirms it (readdir is not a snapshot under concurrent renames). Then, if an object of the same kind is at `last_path` → **replaced** (`suspended`, `ref.suspended`), otherwise → **missing** (`ref.missing`). A search that could not complete (budget, vanished or unreadable directory) → **unverifiable**: nothing is recorded and the request fails closed with `reference_unverifiable` (retryable).
+
+Searching costs what a listing costs (no stat per entry). Measured: verified resolution 4.2 ms (local) / 7.0 ms (NAS) median through the API, against 2.5 / 4.7 ms for path metadata (final acceptance run `12102229`; an earlier run measured 2.9 / 6.4 and 1.7 / 3.9 ms); relocation in a 1 000-directory space 50 ms / 0.72 s; confirming a deletion in that space (two full passes) 0.19 s / 1.1 s.
+
+### 13.3 Kernel handles on this host and NAS
+
+Measured with `storage/scripts/handle_probe.py` (host, unprivileged) on local ext4 and the NAS (NFSv3 from a Synology btrfs volume):
+
+- rename, in-place write, truncate, append, chmod/utime, an added hard link and another process all keep the handle; an editor save (write and rename over), and delete-and-recreate at the same name, give a new handle (and no inode reuse was observed);
+- `d_ino` equals `st_ino` on both filesystems, and `d_type` is available, so the search needs no `stat` per entry;
+- **the NAS's file handles encode the parent directory.** The handle's knfsd file id type is `0x4e` (`FILEID_BTRFS_WITH_PARENT`): the export hands out connectable handles, so a file moved to another directory gets a new handle from the server (the client shows it after its next lookup or `READDIRPLUS`). Renames within a directory and all directory handles are unaffected. The service therefore compares identities on the handle's **object part** (`safefs.identity_key`): for the standard layouts (the NFS client wrapper around a knfsd v1 handle; btrfs with and without parent; 32- and 64-bit inode/generation) the parent fields are dropped. Any other layout is compared whole (fail closed: a moved object may look absent, never another object present). `file_refs.object_key` is that key and carries the one-active-reference-per-object index. The stored `identity.handle` is always the full kernel handle.
+
+Stability across an independent NFS mount and a remount was **verified** by the operator script `scripts/nas-remount-test/ri3c_remount_test.py` (private mount namespace, read-only `nosharecache` subdirectory mount, two cycles; host mount table unchanged): object keys equal the production mount's for files, a directory, a renamed and a cross-directory-moved file; handles recorded through the production mount open on the new mount; a deleted object's handle is `ESTALE`; `st_dev` differs per mount and is never used as identity. Stability across a NAS reboot or firmware update is not tested (Q-11). A container restart says nothing about a NAS remount.
+
+### 13.4 No `open_by_handle_at`, no `CAP_DAC_READ_SEARCH` (D-72)
+
+`open_by_handle_at` needs `CAP_DAC_READ_SEARCH`. Measured in disposable containers (`handle_probe.py containers`):
+
+- `--user 1000 --cap-add DAC_READ_SEARCH` gives an effective set of 0 (`EPERM`): Docker does not raise capabilities of a non-root user;
+- the minimal configuration that works is: start as root with `--cap-drop ALL --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true`, then `setpriv --reuid=<uid> --regid=<gid> --clear-groups --inh-caps=-all,+dac_read_search --ambient-caps=-all,+dac_read_search` (uid 1000, effective and ambient set `0x4`, `NoNewPrivs` 1);
+- with it, a process opened a handle of a synthetic file that was **not mounted into the container** (`outside/secret.txt` next to the bind-mounted `inside/`), on local ext4 and on the NAS: the capability reaches every inode of the filesystem behind a bind mount (the "shocker" exposure). Here that filesystem is the host's root filesystem (the dev root) or the whole research export (which also holds other applications' trees);
+- research containers (`--user 1000 --cap-drop ALL`) get `EPERM`.
+
+The service therefore does not hold the capability and never opens by handle; the bounded in-space search of §13.2 finds moved objects without it. A design that needs `open_by_handle_at` would need a separate, minimal helper process and operator approval (Q-26).
+
+### 13.5 Lifecycle and editing semantics
+
+| Event | Reference | Grants bound to it |
+|---|---|---|
+| Created (`POST /v1/refs`, or implicitly by `POST /v1/shares`) | `active`, `ref.created` | — |
+| Rename or move within the space through the API | `last_path` updated after the filesystem change (`via: api`) | follow |
+| Native rename or move within the space | found at next resolution (`via: resolution` or `reconcile`) | follow |
+| In-place write, truncate, append (pandas, R, `cp` over, Jupyter's notebook save) | unchanged: same object | unaffected |
+| Editor save through a new inode (`os.replace`, `sed -i`, `mv` over, vim), delete and recreate | `suspended` / `identity_mismatch` | `suspended` / `target_identity_mismatch` |
+| Deleted, or natively moved out of the space | `missing` / `not_found` | `suspended` / `target_missing` |
+| Moved to another space through the API | `missing` / `moved_out` | `suspended` / `target_missing` |
+| Owner re-confirms (`POST /v1/refs/{id}/reconfirm` with `expected_identity`) | bound to the object now at `last_path`, `active`, `ref.reconfirmed` | with `resume_shares`: grants suspended by the loss become `active` (`share.resumed`), never revoked ones, never for recipients who are no longer eligible |
+
+**Directory references** are handled separately from file references: a folder grant or directory reference covers what is beneath the folder (path-scoped *inside* the folder, as before), and replacing a file inside a shared folder does not affect the folder's reference. A recipient of a folder share may create references to items beneath it (spike F7/F8): they follow the item while it stays in the shared folder and give `not_found` once it leaves it, and never open a new object placed at the old path. Such references grant nothing: every use is decided at the item's current location.
+
+**Controlled replacement (future, D-78).** A safe "replace this file and keep its shares" through the API needs a two-phase binding: write the new object in staging, record a *pending identity* on the reference (compare-and-set), publish the new object with a no-replace rename that keeps the old one recoverable, then commit the binding (the reference's `identity` and `object_key` swap in one write) and delete the old object; recovery rolls forward when the new object is at the path with the pending identity and back otherwise. NFSv3 has no atomic compare-and-replace (spike C1), so the publish step is the D-55 fallback. Not implemented in RI-3c: owner re-confirmation is the supported mechanism.
+
+### 13.6 Errors and frontend guidance
+
+| Situation | Owner or project member | Share recipient | Anyone else |
+|---|---|---|---|
+| Item renamed or moved within the space | served (location updated) | served | `not_found` |
+| Item replaced | 409 `reference_suspended` | 409 `reference_suspended` (path routes: 404 `not_found`) | `not_found` |
+| Item deleted or moved out | 404 `reference_missing` | 404 `not_found` | `not_found` |
+| Grant revoked | — | 403 `access_revoked` on the reference; 404 `not_found` on paths | `not_found` |
+| Location cannot be verified now | 503 `reference_unverifiable` (retryable) | same | `not_found` |
+
+The decision to reveal anything is made from metadata before any filesystem access: a principal without a basis for the reference gets `not_found` without the object being looked for. Frontend guidance:
+
+- `file_unavailable` (any code): show **"File not available. Access may have been revoked."** (or the code's more specific message) and refresh the listing or attachment list;
+- `reference_suspended`: for the owner, offer "Confirm the new version" (read `GET /v1/spaces/{space}/metadata` for the item at the reference's location, then `POST /v1/refs/{id}/reconfirm` with its `physical_identity` and the user's choice of resuming shares); for a recipient, show that the owner replaced the item and must confirm it;
+- `reference_unverifiable`: retry once after a short delay, then show the retryable storage message; never spin;
+- `access_revoked`: show the revocation message and remove the item from the recipient's view;
+- store `ref_id`, never paths, for anything durable; show `last_path` only as returned by the latest response.
+
+### 13.7 Consistency, concurrency and recovery
+
+The reference document is the commit point of every transition: one compare-and-set on `version` writes the new state and its events (`pending_events`, relayed like every other aggregate). Concurrent resolutions of a moved object record one relocation (acceptance: 12 concurrent requests, one transition); concurrent creation for one object yields one reference (unique partial index on the object key; 12 concurrent requests, one reference). Grants' own state is a follow-up: a crash after a reference left `active` leaves grants `active` in the database, but they already grant nothing (the decision reads the reference), and `ri-storage authz reconcile` suspends them. Reconciliation never re-activates anything. API renames and moves change the filesystem first and the references second; if the second step is lost, the next resolution finds each object by its identity. `reconcile --verify-refs` resolves every active reference (marking only). References survive restarts (they are in MongoDB) and are re-verified at use.
+
+**Known limitation.** A directory listing is not a snapshot: if the referenced object is renamed back and forth *while* both search passes run, both can miss it, and the reference is taken out of use although the object exists. The acceptance's adversarial swap loop (20 000 swaps of the shared folder itself) produced this; the result fails closed (`409`), affects availability only, and is resolved by the owner (Q-31).
+

@@ -53,7 +53,7 @@ def code(fn, *args, **kwargs) -> str:
 class Harness:
     """A disposable deployment with the full RI-3b stack minus HTTP and pymongo."""
 
-    def __init__(self, *, sharing="identity-pinned", max_age=60):
+    def __init__(self, *, sharing="ref", max_age=60):
         self.dep = Deployment()
         self.engine = self.dep.start()
         self.storage_id = self.dep.config["persistent"]["storage_id"]
@@ -382,7 +382,8 @@ class Shares(Base):
         v = vc.validator_for("share-grant.schema.json", vc.load_schemas())
         self.assertTrue(v.is_valid(self.share), list(v.iter_errors(self.share)))
         self.assertEqual(self.share["kind"], "folder")
-        self.assertEqual(self.share["identity_binding"], "pinned_path")
+        self.assertEqual(self.share["identity_binding"], "ref")
+        self.assertRegex(self.share["ref_id"], r"^f_[0-9a-f]{20}$")
         self.assertEqual(h.read(BOB, self.sp, "shared/inner/data.txt"), b"shared bytes")
         names = [e["name"]["text"] for e in self.api.list_entries(h.actor(BOB), self.sp, b("shared"))["entries"]]
         self.assertEqual(names, ["inner"])
@@ -455,37 +456,48 @@ class Shares(Base):
     def test_replaced_folder_suspends_and_never_exposes_the_replacement(self):
         h = self.h
         base = h.dep.personal(ALICE)
+        # spike F2/F8: rename away + a new folder at the old path: the share follows the
+        # original object, never the newcomer
         os.rename(os.path.join(base, "shared"), os.path.join(base, "old"))
         os.mkdir(os.path.join(base, "shared"), 0o700)
         Path(base, "shared", "planted.txt").write_bytes(b"not shared")
         self.assertEqual(code(h.read, BOB, self.sp, "shared/planted.txt"), "not_found")
         self.assertEqual(code(self.api.list_entries, h.actor(BOB), self.sp, b("shared")), "not_found")
+        self.assertEqual(h.read(BOB, self.sp, "old/inner/data.txt"), b"shared bytes")
+        # true replacement: the original is gone from the space
+        import shutil
+        shutil.rmtree(os.path.join(base, "old"))
+        self.assertEqual(code(h.read, BOB, self.sp, "shared/planted.txt"), "not_found")
+        self.assertEqual(code(h.read, BOB, self.sp, "old/inner/data.txt"), "not_found")
         self.assertEqual(self.api.get_share(h.actor(ALICE), self.share["share_id"])["state"], "suspended")
         types = [r["event"]["type"] for r in h.repo.events_after(0, 100)]
         self.assertIn("share.suspended", types)
+        self.assertIn("ref.missing", types)   # followed to "old", then deleted there
         # sharing the new folder is an explicit new grant
         new, created = self.api.create_share(h.actor(ALICE), self.sp, fsp("shared"), BOB, None)
         self.assertTrue(created)
         self.assertNotEqual(new["share_id"], self.share["share_id"])
         self.assertEqual(h.read(BOB, self.sp, "shared/planted.txt"), b"not shared")
 
-    def test_renamed_or_moved_target_fails_closed_without_following(self):
+    def test_renamed_target_is_followed_and_move_out_suspends(self):
         h = self.h
         h.op(ALICE, self.sp, "rename", "shared", "renamed")
         self.assertEqual(code(h.read, BOB, self.sp, "shared/inner/data.txt"), "not_found")
-        self.assertEqual(code(h.read, BOB, self.sp, "renamed/inner/data.txt"), "not_found")
-        h.op(ALICE, self.sp, "rename", "renamed", "shared")                 # same object back: same identity
+        self.assertEqual(h.read(BOB, self.sp, "renamed/inner/data.txt"), b"shared bytes")   # RI-3c: followed
+        h.op(ALICE, self.sp, "rename", "renamed", "shared")
         self.assertEqual(h.read(BOB, self.sp, "shared/inner/data.txt"), b"shared bytes")
         project, _ = self.api.create_project(h.actor(ALICE), "P", None, None)
         h.op(ALICE, self.sp, "move", "shared", "moved", f"project:{project['project_id']}")
         self.assertEqual(code(h.read, BOB, self.sp, "shared/inner/data.txt"), "not_found")
         self.assertEqual(code(h.read, BOB, f"project:{project['project_id']}", "moved/inner/data.txt"), "not_found")
+        self.assertEqual(self.api.get_share(h.actor(ALICE), self.share["share_id"])["state"], "suspended")
 
     def test_file_share_pinned_to_its_inode(self):
         h = self.h
         share, _ = self.api.create_share(h.actor(ALICE), self.sp, fsp("private.txt"), CAROL, None)
         self.assertEqual(share["kind"], "file")
         self.assertEqual(share["bound_identity"], share["target"]["identity"])
+        self.assertEqual(share["identity_binding"], "ref")
         self.assertEqual(h.read(CAROL, self.sp, "private.txt"), b"private")
         self.assertEqual(code(self.api.list_entries, h.actor(CAROL), self.sp, b("private.txt")), "not_a_directory")
         # an editor-style save (new inode renamed over the name) is a different object
@@ -516,7 +528,10 @@ class Shares(Base):
             self.assertEqual(code(h.read, BOB, self.sp, "shared/inner/data.txt"), "not_found")
         finally:
             engine.open_reader = original
-        self.assertEqual(self.api.get_share(h.actor(ALICE), self.share["share_id"])["state"], "suspended")
+        # the attacker's bytes were never served; the share follows the original object
+        self.assertEqual(h.read(BOB, self.sp, "gone/inner/data.txt"), b"shared bytes")
+        self.assertEqual(code(h.read, BOB, self.sp, "shared/inner/data.txt"), "not_found")
+        self.assertEqual(self.api.get_share(h.actor(ALICE), self.share["share_id"])["state"], "active")
 
     def test_disabled_owner_suspends_access(self):
         h = self.h
@@ -702,8 +717,10 @@ class ServerConfiguration(unittest.TestCase):
         with self.assertRaises(Exception):
             server.settings_from_env({"RI_STORAGE_API_SOCKET_MODE": "0666"}, "dev")
         self.assertEqual(server.settings_from_env({"RI_STORAGE_API_SOCKET_MODE": "0666"}, "acceptance")["mode"], 0o666)
-        with self.assertRaises(Exception):
-            server.settings_from_env({}, "production")              # identity-pinned sharing refused
+        self.assertEqual(server.settings_from_env({}, "production")["sharing"], "ref")   # RI-3c: durable refs
+        for environment in ("dev", "acceptance", "production"):
+            with self.assertRaises(Exception):                       # D-70: retired everywhere
+                server.settings_from_env({"RI_STORAGE_API_SHARING": "identity-pinned"}, environment)
         self.assertEqual(server.settings_from_env({"RI_STORAGE_API_SHARING": "disabled"}, "production")["sharing"],
                          "disabled")
         with self.assertRaises(Exception):
@@ -737,13 +754,17 @@ class StaticDeployment(unittest.TestCase):
     def test_collections_match_the_code_and_contracts(self):
         spec = json.loads((ROOT / "storage/mongodb/collections.json").read_text())
         self.assertEqual(spec["schema_version"], metadata.SCHEMA_VERSION)
-        self.assertEqual(set(spec["collections"]), {"spaces", "projects", "shares", "principal_status", "outbox"})
+        self.assertEqual(set(spec["collections"]),
+                         {"spaces", "projects", "shares", "file_refs", "principal_status", "outbox"})
         types = spec["collections"]["outbox"]["validator"]["$jsonSchema"]["properties"]["event"]["properties"]["type"]
         self.assertEqual(set(types["enum"]), outbox.TYPES)
         contract = json.loads((ROOT / "contracts/schemas/event.schema.json").read_text())
         self.assertTrue(outbox.TYPES <= set(contract["properties"]["type"]["enum"]))
         idx = {i["name"]: i for i in spec["collections"]["shares"]["indexes"]}
-        self.assertTrue(idx["one_active_per_target_recipient"]["unique"])
+        self.assertTrue(idx["one_active_per_ref_recipient"]["unique"])
+        self.assertIn("one_active_per_target_recipient", spec["collections"]["shares"]["drop_indexes"])
+        ridx = {i["name"]: i for i in spec["collections"]["file_refs"]["indexes"]}
+        self.assertTrue(ridx["one_active_per_object"]["unique"])
 
     def test_image_and_compose_are_pinned_and_confined(self):
         dockerfile = (ROOT / "storage/api.Dockerfile").read_text()

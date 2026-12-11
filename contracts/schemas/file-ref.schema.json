@@ -2,41 +2,211 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.research-infra.invalid/schemas/file-ref.schema.json",
   "title": "File or directory reference",
-  "description": "A stable application identifier for a file or directory, created lazily when something needs to refer to it (attachment, share, provenance). Authoritative for the reference's identity binding only; NEVER authoritative for existence, name or position, which the NAS owns. Resolution (contracts/README.md §Identity): open by last known path, compare physical identity; on mismatch never return the object at the path; resolve by handle inside the same space (update path), otherwise mark stale/moved_out and deny until the owner re-confirms. A content-replacing save (new identity at the same path while the old handle is ESTALE) is recorded as a version transition, never across a move-out.",
+  "description": "A durable logical identifier for one physical file or directory inside one space (RI-3c, D-71). Created lazily when something must refer to an object durably (a share; later attachments and provenance). Authoritative (research_storage.file_refs) for the reference's binding and state only; NEVER for existence, name or position, which the filesystem owns. identity is the object's kernel handle (name_to_handle_at) with fsid and inode as corroboration: never a path, name, inode or hash alone. last_path is the last VERIFIED location, a cache. Resolution (contracts/README.md \u00a7Reference resolution): open last_path without following links and compare the handle on that descriptor; otherwise search the space (only the space) by inode and handle; found elsewhere: relocated (last_path updated, ref.relocated); gone and another object of the same kind at last_path: suspended/identity_mismatch; gone: missing/not_found; moved to another space through the API: missing/moved_out; search incomplete: no change, request fails closed (reference_unverifiable). Non-active states are sticky: only the owner's explicit re-confirmation (POST /v1/refs/{ref_id}/reconfirm) binds the reference to the object now at its location. trashed is reserved for RI-3d. Recipients of a share see the reference without transitions and created_by.",
   "type": "object",
-  "required": ["ref_id", "space_id", "kind", "last_path", "identity", "state", "created_at", "verified_at"],
+  "required": [
+    "ref_id",
+    "storage_id",
+    "space_id",
+    "kind",
+    "last_path",
+    "identity",
+    "state",
+    "version",
+    "created_at",
+    "verified_at"
+  ],
   "properties": {
-    "ref_id": {"$ref": "common.schema.json#/$defs/ref_id"},
-    "space_id": {"$ref": "common.schema.json#/$defs/space_id"},
-    "kind": {"enum": ["file", "directory"]},
-    "last_path": {"$ref": "common.schema.json#/$defs/fs_path"},
-    "identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
-    "snapshot": {"$ref": "common.schema.json#/$defs/stat_snapshot"},
-    "sha256": {"description": "Content hash, valid only for 'snapshot' (torn-read checked).", "$ref": "common.schema.json#/$defs/sha256"},
-    "state": {
-      "description": "active: identity verified at last_path. stale: identity no longer found at last_path and not yet re-resolved. moved_out: handle opens outside the space. deleted: handle ESTALE and no permitted transition. trashed: the object is in the trash (see trash_id).",
-      "enum": ["active", "stale", "moved_out", "deleted", "trashed"]
+    "ref_id": {
+      "$ref": "common.schema.json#/$defs/ref_id"
     },
-    "trash_id": {"$ref": "common.schema.json#/$defs/trash_id"},
+    "storage_id": {
+      "description": "The storage deployment (root marker) the reference belongs to.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "space_id": {
+      "$ref": "common.schema.json#/$defs/space_id"
+    },
+    "kind": {
+      "enum": [
+        "file",
+        "directory"
+      ]
+    },
+    "last_path": {
+      "$ref": "common.schema.json#/$defs/fs_path"
+    },
+    "identity": {
+      "$ref": "common.schema.json#/$defs/physical_identity"
+    },
+    "state": {
+      "enum": [
+        "active",
+        "suspended",
+        "missing",
+        "trashed"
+      ]
+    },
+    "state_reason": {
+      "description": "suspended: identity_mismatch (replaced: another object of the same kind at the location). missing: not_found (deleted or moved out of the space natively), moved_out (moved to another space through the API).",
+      "enum": [
+        "identity_mismatch",
+        "not_found",
+        "moved_out"
+      ]
+    },
+    "version": {
+      "description": "Compare-and-set counter; increases with every change.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "trash_id": {
+      "$ref": "common.schema.json#/$defs/trash_id"
+    },
     "transitions": {
+      "description": "The latest changes (at most 20), oldest first.",
       "type": "array",
+      "maxItems": 20,
       "items": {
         "type": "object",
-        "required": ["at", "kind", "from_identity", "to_identity"],
+        "required": [
+          "at",
+          "kind"
+        ],
+        "additionalProperties": false,
         "properties": {
-          "at": {"$ref": "common.schema.json#/$defs/timestamp"},
-          "kind": {"enum": ["renamed", "content_replaced", "owner_reconfirmed"]},
-          "from_identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
-          "to_identity": {"$ref": "common.schema.json#/$defs/physical_identity"},
-          "from_path": {"$ref": "common.schema.json#/$defs/fs_path"},
-          "to_path": {"$ref": "common.schema.json#/$defs/fs_path"}
-        },
-        "additionalProperties": false
+          "at": {
+            "$ref": "common.schema.json#/$defs/timestamp"
+          },
+          "kind": {
+            "enum": [
+              "created",
+              "relocated",
+              "suspended",
+              "missing",
+              "reconfirmed"
+            ]
+          },
+          "via": {
+            "enum": [
+              "api",
+              "resolution",
+              "owner",
+              "reconcile"
+            ]
+          },
+          "from_path": {
+            "$ref": "common.schema.json#/$defs/fs_path"
+          },
+          "to_path": {
+            "$ref": "common.schema.json#/$defs/fs_path"
+          },
+          "from_identity": {
+            "$ref": "common.schema.json#/$defs/physical_identity"
+          },
+          "to_identity": {
+            "$ref": "common.schema.json#/$defs/physical_identity"
+          }
+        }
       }
     },
-    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
-    "verified_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "common.schema.json#/$defs/actor"
+    },
+    "verified_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "changed_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
   },
-  "allOf": [{"if": {"properties": {"state": {"const": "trashed"}}}, "then": {"required": ["trash_id"]}}],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "trashed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "trash_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "suspended",
+              "missing"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "state_reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "suspended"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state_reason": {
+            "const": "identity_mismatch"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "missing"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state_reason": {
+            "enum": [
+              "not_found",
+              "moved_out"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "active"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "state_reason"
+          ]
+        }
+      }
+    }
+  ],
   "additionalProperties": false
 }

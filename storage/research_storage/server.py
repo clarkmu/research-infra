@@ -3,7 +3,8 @@
 Start-up, in order (any refusal exits non-zero before the socket exists):
 
 1. configuration: the storage configuration (``RI_*``, ``config.load``) and the API settings
-   below; ``production`` refuses identity-pinned sharing and test faults;
+   below; the retired identity-pinned sharing mode is refused everywhere, test faults
+   outside acceptance;
 2. process identity: the data uid, never root (``rootcheck.check_process``);
 3. database target refusal (application database names, other users, loopback hosts),
    then the deployment binding (``deployment.storage_id`` must equal ``RI_STORAGE_ID``) and
@@ -25,7 +26,8 @@ Settings (environment; defaults are the container's paths):
   RI_STORAGE_API_CLIENTS          /etc/ri-storage/clients.json
   RI_STORAGE_API_PRINCIPALS       /etc/ri-storage/principals.json   (synthetic source, RI-3b)
   RI_STORAGE_API_STATUS_MAX_AGE   60 (seconds, 1..3600)
-  RI_STORAGE_API_SHARING          identity-pinned | disabled
+  RI_STORAGE_API_SHARING          ref | disabled (RI-3c; identity-pinned was retired, D-70)
+  RI_STORAGE_API_REF_SEARCH_SECONDS 5 (bounded search for a moved object, 1..60)
   RI_STORAGE_API_MAX_PUT_BYTES    67108864
   RI_STORAGE_API_WORKERS          8 (concurrent storage operations)
   RI_STORAGE_API_TEST_FAULTS      acceptance only: relay_disabled
@@ -155,11 +157,11 @@ def settings_from_env(env: dict, environment: str) -> dict:
         modes["0666"] = 0o666
     if mode_text not in modes:
         raise cfg.ConfigError(f"RI_STORAGE_API_SOCKET_MODE must be one of {sorted(modes)} in {environment}")
-    sharing = get("RI_STORAGE_API_SHARING", "identity-pinned")
-    if sharing not in ("identity-pinned", "disabled"):
-        raise cfg.ConfigError("RI_STORAGE_API_SHARING must be identity-pinned or disabled")
-    if sharing == "identity-pinned" and environment == "production":
-        raise cfg.ConfigError("identity-pinned sharing is a development-only mechanism until RI-3c")
+    sharing = get("RI_STORAGE_API_SHARING", "ref")
+    if sharing == "identity-pinned":
+        raise cfg.ConfigError("RI_STORAGE_API_SHARING=identity-pinned was retired in RI-3c (D-70): use ref")
+    if sharing not in ("ref", "disabled"):
+        raise cfg.ConfigError("RI_STORAGE_API_SHARING must be ref or disabled")
     faults = {f for f in get("RI_STORAGE_API_TEST_FAULTS", "").split(",") if f}
     if faults and (environment != "acceptance" or not faults <= {"relay_disabled"}):
         raise cfg.ConfigError("RI_STORAGE_API_TEST_FAULTS is for acceptance only (relay_disabled)")
@@ -167,10 +169,12 @@ def settings_from_env(env: dict, environment: str) -> dict:
         values = {"max_age": int(get("RI_STORAGE_API_STATUS_MAX_AGE", "60")),
                   "max_put": int(get("RI_STORAGE_API_MAX_PUT_BYTES", str(64 << 20))),
                   "workers": int(get("RI_STORAGE_API_WORKERS", "8")),
-                  "port": int(get("RI_MONGODB_PORT", "27017"))}
+                  "port": int(get("RI_MONGODB_PORT", "27017")),
+                  "ref_search": float(get("RI_STORAGE_API_REF_SEARCH_SECONDS", "5"))}
     except ValueError:
         raise cfg.ConfigError("numeric RI_STORAGE_API_* / RI_MONGODB_PORT expected") from None
-    if not 1 <= values["max_age"] <= 3600 or not 1 <= values["workers"] <= 64 or values["max_put"] < 1:
+    if not 1 <= values["max_age"] <= 3600 or not 1 <= values["workers"] <= 64 or values["max_put"] < 1 \
+            or not 1 <= values["ref_search"] <= 60:
         raise cfg.ConfigError("RI_STORAGE_API_* out of range")
     return {"socket": get("RI_STORAGE_API_SOCKET", "/run/ri-storage/api.sock"), "mode": modes[mode_text],
             "clients": get("RI_STORAGE_API_CLIENTS", "/etc/ri-storage/clients.json"),
@@ -239,7 +243,8 @@ def main() -> int:
     relay = Relay(repo, enabled="relay_disabled" not in settings["faults"])
     service = StorageApi(engine, repo, Policy(repo, statuses, storage_id), statuses, relay,
                          ApiSettings(storage_id=storage_id, environment=config["environment"],
-                                     sharing=settings["sharing"], max_put_bytes=settings["max_put"]),
+                                     sharing=settings["sharing"], max_put_bytes=settings["max_put"],
+                                     ref_search_seconds=settings["ref_search"]),
                          source=source)
     service.check_binding()
 

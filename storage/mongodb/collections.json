@@ -1,11 +1,11 @@
 {
  "_comment": [
-  "research_storage collections (RI-3b, D-61). Applied by storage/mongodb/configure.js as ri_root",
-  "(createCollection/collMod + createIndex, idempotent) and verified read-only by the storage API",
-  "at start-up and readiness. Generated once; edit together with storage/research_storage/mongorepo.py",
-  "and bump schema_version (also metadata.SCHEMA_VERSION)."
+  "research_storage collections (RI-3b D-61, RI-3c D-71). Applied by storage/mongodb/configure.js as ri_root",
+  "(createCollection/collMod + createIndex, dropIndex for drop_indexes; idempotent) and verified read-only by",
+  "the storage API at start-up and readiness. Edit together with storage/research_storage/mongorepo.py,",
+  "contracts/schemas and tests (StaticDeployment), and bump schema_version (also metadata.SCHEMA_VERSION)."
  ],
- "schema_version": 2,
+ "schema_version": 3,
  "collections": {
   "spaces": {
    "validator": {
@@ -276,7 +276,13 @@
            "project.unarchived",
            "share.created",
            "share.revoked",
-           "share.suspended"
+           "share.suspended",
+           "share.resumed",
+           "ref.created",
+           "ref.relocated",
+           "ref.suspended",
+           "ref.missing",
+           "ref.reconfirmed"
           ]
          },
          "occurred_at": {
@@ -339,6 +345,10 @@
            "share_id": {
             "bsonType": "string",
             "pattern": "^s_[0-9a-f]{32}$"
+           },
+           "ref_id": {
+            "bsonType": "string",
+            "pattern": "^f_[0-9a-f]{20}$"
            }
           }
          },
@@ -533,6 +543,7 @@
        "enum": [
         "target_trashed",
         "target_identity_mismatch",
+        "target_missing",
         "owner_disabled"
        ]
       },
@@ -626,7 +637,13 @@
            "project.unarchived",
            "share.created",
            "share.revoked",
-           "share.suspended"
+           "share.suspended",
+           "share.resumed",
+           "ref.created",
+           "ref.relocated",
+           "ref.suspended",
+           "ref.missing",
+           "ref.reconfirmed"
           ]
          },
          "occurred_at": {
@@ -689,6 +706,10 @@
            "share_id": {
             "bsonType": "string",
             "pattern": "^s_[0-9a-f]{32}$"
+           },
+           "ref_id": {
+            "bsonType": "string",
+            "pattern": "^f_[0-9a-f]{20}$"
            }
           }
          },
@@ -697,6 +718,10 @@
          }
         }
        }
+      },
+      "resumed_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
       }
      }
     }
@@ -718,15 +743,471 @@
      }
     },
     {
-     "name": "one_active_per_target_recipient",
+     "name": "pending",
      "key": {
-      "target.space_id": 1,
-      "target.path.raw": 1,
+      "pending_events.event_id": 1
+     },
+     "sparse": true
+    },
+    {
+     "name": "one_active_per_ref_recipient",
+     "key": {
+      "ref_id": 1,
       "recipient_principal_id": 1
      },
      "unique": true,
      "partialFilterExpression": {
+      "state": "active",
+      "identity_binding": "ref"
+     }
+    },
+    {
+     "name": "by_ref",
+     "key": {
+      "ref_id": 1,
+      "state": 1
+     }
+    }
+   ],
+   "drop_indexes": [
+    "one_active_per_target_recipient"
+   ]
+  },
+  "file_refs": {
+   "validator": {
+    "$jsonSchema": {
+     "bsonType": "object",
+     "required": [
+      "_id",
+      "ref_id",
+      "storage_id",
+      "space_id",
+      "kind",
+      "last_path",
+      "location_key",
+      "identity",
+      "object_key",
+      "state",
+      "version",
+      "created_at",
+      "created_by",
+      "verified_at",
+      "transitions",
+      "pending_events"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "_id": {
+       "bsonType": "string",
+       "pattern": "^f_[0-9a-f]{20}$"
+      },
+      "ref_id": {
+       "bsonType": "string",
+       "pattern": "^f_[0-9a-f]{20}$"
+      },
+      "storage_id": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "space_id": {
+       "bsonType": "string",
+       "pattern": "^(personal|project|generated|home):[0-9a-f]{32}$"
+      },
+      "kind": {
+       "enum": [
+        "file",
+        "directory"
+       ]
+      },
+      "last_path": {
+       "bsonType": "object",
+       "required": [
+        "raw"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "raw": {
+         "bsonType": "string",
+         "pattern": "^[A-Za-z0-9_-]*$"
+        },
+        "text": {
+         "bsonType": "string"
+        }
+       }
+      },
+      "location_key": {
+       "bsonType": "string",
+       "pattern": "^([0-9a-f]{2})+$",
+       "maxLength": 8192
+      },
+      "identity": {
+       "bsonType": "object",
+       "required": [
+        "fsid",
+        "handle_type",
+        "handle",
+        "inode"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "fsid": {
+         "bsonType": "string",
+         "pattern": "^[0-9a-f]+:[0-9a-f]+$"
+        },
+        "handle_type": {
+         "bsonType": [
+          "int",
+          "long"
+         ],
+         "minimum": 0
+        },
+        "handle": {
+         "bsonType": "string",
+         "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "inode": {
+         "bsonType": [
+          "int",
+          "long"
+         ],
+         "minimum": 0
+        }
+       }
+      },
+      "object_key": {
+       "bsonType": "string",
+       "pattern": "^[0-9a-f]{8,512}$",
+       "description": "Hex of the handle's object part (safefs.identity_key): one active reference per object"
+      },
+      "state": {
+       "enum": [
+        "active",
+        "suspended",
+        "missing",
+        "trashed"
+       ]
+      },
+      "state_reason": {
+       "enum": [
+        "identity_mismatch",
+        "not_found",
+        "moved_out"
+       ]
+      },
+      "version": {
+       "bsonType": [
+        "int",
+        "long"
+       ],
+       "minimum": 1
+      },
+      "created_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "created_by": {
+       "bsonType": "object",
+       "required": [
+        "kind"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "kind": {
+         "enum": [
+          "principal",
+          "operator",
+          "service"
+         ]
+        },
+        "principal_id": {
+         "bsonType": "string",
+         "pattern": "^[0-9a-f]{32}$"
+        },
+        "application": {
+         "bsonType": "string",
+         "pattern": "^[a-z][a-z0-9-]{1,31}$"
+        },
+        "name": {
+         "bsonType": "string",
+         "maxLength": 128
+        }
+       }
+      },
+      "verified_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "changed_at": {
+       "bsonType": "string",
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+      },
+      "trash_id": {
+       "bsonType": "string",
+       "pattern": "^t_[0-9a-f]{32}$"
+      },
+      "transitions": {
+       "bsonType": "array",
+       "maxItems": 20,
+       "items": {
+        "bsonType": "object",
+        "required": [
+         "at",
+         "kind"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "at": {
+          "bsonType": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+         },
+         "kind": {
+          "enum": [
+           "created",
+           "relocated",
+           "suspended",
+           "missing",
+           "reconfirmed"
+          ]
+         },
+         "via": {
+          "enum": [
+           "api",
+           "resolution",
+           "owner",
+           "reconcile"
+          ]
+         },
+         "from_path": {
+          "bsonType": "object",
+          "required": [
+           "raw"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "raw": {
+            "bsonType": "string",
+            "pattern": "^[A-Za-z0-9_-]*$"
+           },
+           "text": {
+            "bsonType": "string"
+           }
+          }
+         },
+         "to_path": {
+          "bsonType": "object",
+          "required": [
+           "raw"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "raw": {
+            "bsonType": "string",
+            "pattern": "^[A-Za-z0-9_-]*$"
+           },
+           "text": {
+            "bsonType": "string"
+           }
+          }
+         },
+         "from_identity": {
+          "bsonType": "object",
+          "required": [
+           "fsid",
+           "handle_type",
+           "handle",
+           "inode"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "fsid": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]+:[0-9a-f]+$"
+           },
+           "handle_type": {
+            "bsonType": [
+             "int",
+             "long"
+            ],
+            "minimum": 0
+           },
+           "handle": {
+            "bsonType": "string",
+            "pattern": "^[A-Za-z0-9_-]+$"
+           },
+           "inode": {
+            "bsonType": [
+             "int",
+             "long"
+            ],
+            "minimum": 0
+           }
+          }
+         },
+         "to_identity": {
+          "bsonType": "object",
+          "required": [
+           "fsid",
+           "handle_type",
+           "handle",
+           "inode"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "fsid": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]+:[0-9a-f]+$"
+           },
+           "handle_type": {
+            "bsonType": [
+             "int",
+             "long"
+            ],
+            "minimum": 0
+           },
+           "handle": {
+            "bsonType": "string",
+            "pattern": "^[A-Za-z0-9_-]+$"
+           },
+           "inode": {
+            "bsonType": [
+             "int",
+             "long"
+            ],
+            "minimum": 0
+           }
+          }
+         }
+        }
+       }
+      },
+      "pending_events": {
+       "bsonType": "array",
+       "items": {
+        "bsonType": "object",
+        "required": [
+         "event_id",
+         "type",
+         "occurred_at",
+         "source",
+         "principals"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "event_id": {
+          "bsonType": "string",
+          "pattern": "^e_[0-9a-f]{32}$"
+         },
+         "type": {
+          "enum": [
+           "project.member_added",
+           "project.member_removed",
+           "project.role_changed",
+           "project.archived",
+           "project.unarchived",
+           "share.created",
+           "share.revoked",
+           "share.suspended",
+           "share.resumed",
+           "ref.created",
+           "ref.relocated",
+           "ref.suspended",
+           "ref.missing",
+           "ref.reconfirmed"
+          ]
+         },
+         "occurred_at": {
+          "bsonType": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+         },
+         "source": {
+          "enum": [
+           "storage"
+          ]
+         },
+         "actor": {
+          "bsonType": "object",
+          "required": [
+           "kind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+           "kind": {
+            "enum": [
+             "principal",
+             "operator",
+             "service"
+            ]
+           },
+           "principal_id": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]{32}$"
+           },
+           "application": {
+            "bsonType": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,31}$"
+           },
+           "name": {
+            "bsonType": "string",
+            "maxLength": 128
+           }
+          }
+         },
+         "principals": {
+          "bsonType": "array",
+          "items": {
+           "bsonType": "string",
+           "pattern": "^[0-9a-f]{32}$"
+          },
+          "uniqueItems": true
+         },
+         "subject": {
+          "bsonType": "object",
+          "additionalProperties": false,
+          "properties": {
+           "space_id": {
+            "bsonType": "string",
+            "pattern": "^(personal|project|generated|home):[0-9a-f]{32}$"
+           },
+           "project_id": {
+            "bsonType": "string",
+            "pattern": "^[0-9a-f]{32}$"
+           },
+           "share_id": {
+            "bsonType": "string",
+            "pattern": "^s_[0-9a-f]{32}$"
+           },
+           "ref_id": {
+            "bsonType": "string",
+            "pattern": "^f_[0-9a-f]{20}$"
+           }
+          }
+         },
+         "detail": {
+          "bsonType": "object"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "indexes": [
+    {
+     "name": "one_active_per_object",
+     "key": {
+      "space_id": 1,
+      "object_key": 1
+     },
+     "unique": true,
+     "partialFilterExpression": {
       "state": "active"
+     }
+    },
+    {
+     "name": "space_location",
+     "key": {
+      "space_id": 1,
+      "location_key": 1
      }
     },
     {
@@ -849,7 +1330,13 @@
           "project.unarchived",
           "share.created",
           "share.revoked",
-          "share.suspended"
+          "share.suspended",
+          "share.resumed",
+          "ref.created",
+          "ref.relocated",
+          "ref.suspended",
+          "ref.missing",
+          "ref.reconfirmed"
          ]
         },
         "occurred_at": {
@@ -912,6 +1399,10 @@
           "share_id": {
            "bsonType": "string",
            "pattern": "^s_[0-9a-f]{32}$"
+          },
+          "ref_id": {
+           "bsonType": "string",
+           "pattern": "^f_[0-9a-f]{20}$"
           }
          }
         },

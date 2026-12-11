@@ -12,9 +12,18 @@ acting through an authenticated caller with ``act_for_principals``) and calls
 mutation) on the source, so read-only access can never move an item out. The engine call
 is then narrowed to what the grant covers (``authz.engine_target``).
 
-Copies and moves never carry authorization with them: a share is bound to its target's
-path *and* physical identity in the owner's Personal, so a copy (a new object) is never
-shared, and a moved object is no longer where the share points.
+Copies and moves never carry authorization with them: a share is bound to a stable
+reference to one physical object in the owner's Personal (RI-3c), so a copy (a new object)
+is never shared; a move within the Personal space keeps the share on the same object, and a
+move to another space takes the object out of the reference's boundary (the reference becomes
+``missing`` and its shares are suspended).
+
+**References (RI-3c).** Routes under ``/v1/refs`` address an object by its reference id. Each
+request first establishes, from metadata only, whether the principal has any basis for that
+reference (owner or project member of its space, or an active share bound to it); without one
+the answer is ``not_found`` before the filesystem is touched. Then the reference is resolved
+(``refs.References.resolve``), and the operation is decided by ``Policy.access`` on the
+reference's current location and performed on a descriptor pinned to its identity.
 """
 from __future__ import annotations
 
@@ -26,15 +35,16 @@ import time
 import unicodedata
 from dataclasses import dataclass
 
-from . import authz, layout
+from . import authz, layout, refs as refmod
 from . import safefs as fs
 from .errors import StorageError
-from .metadata import B64URL, HEX32, SCHEMA_VERSION, fs_path, iso, new_hex32, parse_iso, unb64
+from .metadata import B64URL, HEX32, REF_ID, SCHEMA_VERSION, fs_path, iso, new_hex32, parse_iso, unb64
 from .outbox import new_event
 
 log = logging.getLogger("research_storage.api")
 
-SERVICE_VERSION = "0.2.0"
+SERVICE_VERSION = "0.3.0"
+MAX_REFRESH = 50          # references re-verified for a recipient's path-addressed miss or listing
 MAX_MEMBERS = 500
 MAX_CHANGES = 100
 PROJECT_INTERNAL = ("_id", "pending_events", "creation_key")
@@ -47,9 +57,10 @@ IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 class ApiSettings:
     storage_id: str
     environment: str
-    sharing: str = "identity-pinned"     # identity-pinned (dev/acceptance) | disabled
+    sharing: str = "ref"                 # ref (RI-3c durable references) | disabled
     max_put_bytes: int = 64 << 20
     outbox_stale_seconds: float = 30.0
+    ref_search_seconds: float = 5.0      # bounded search for a moved object inside its space
 
 
 # Per-request timing of authorization work (Server-Timing). The HTTP layer puts a fresh
@@ -127,6 +138,8 @@ class StorageApi:
         self.engine, self.repo, self.policy, self.statuses, self.relay = engine, repo, policy, statuses, relay
         self.settings, self.source = settings, source
         self._binding = {"checked": False, "ok": False, "reason": "not_checked"}
+        self.refs = refmod.References(engine, repo, relay, settings.storage_id,
+                                      search_seconds=settings.ref_search_seconds)
 
     # -- context --------------------------------------------------------------------------
     def actor(self, caller: authz.Caller, principal_id: str | None) -> authz.Actor:
@@ -142,11 +155,37 @@ class StorageApi:
             _timed("status", started)
 
     def access(self, actor, space_id, parts, action) -> authz.Grant:
-        started = time.perf_counter()
-        try:
-            return self.policy.access(actor, space_id, parts, action).require()
-        finally:
-            _timed("authz", started)
+        decision = self.decide(actor, space_id, parts, action)
+        if not decision.allowed and decision.code == "not_found" and self._refresh_shares(actor, space_id):
+            decision = self.decide(actor, space_id, parts, action)   # a shared object was renamed natively
+        return decision.require()
+
+    def _refresh_shares(self, actor, space_id: str) -> bool:
+        """A path-addressed request into another principal's Personal matched no grant. If
+        the principal holds shares there, the shared objects may have been renamed or moved
+        outside the API since their location was recorded: re-verify those references
+        (bounded) so the next decision sees their current locations. True if one changed.
+        Nothing is learned that the principal could not see through its shares."""
+        if not space_id.startswith("personal:") or space_id == f"personal:{actor.principal_id}":
+            return False
+        shares = [s for s in self.repo.active_shares_to(actor.principal_id, space_id) if s.get("ref_id")]
+        if not shares:
+            return False
+        changed = False
+        for ref in list(self.repo.get_refs([s["ref_id"] for s in shares]).values())[:MAX_REFRESH]:
+            if ref["state"] != "active":
+                continue
+            try:
+                _, outcome = self.refs.resolve(ref)
+                changed = changed or outcome == "relocated"
+            except StorageError as exc:
+                # best effort: the refresh never decides the request; the decision that
+                # follows does (and fails closed on its own if storage is unavailable)
+                changed = changed or exc.code in ("reference_suspended", "reference_missing")
+                if exc.code not in ("reference_suspended", "reference_missing", "reference_unverifiable",
+                                    "unsupported_item", "not_found"):
+                    log.info("share refresh skipped: %s", exc.code)
+        return changed
 
     def decide(self, actor, space_id, parts, action) -> authz.Decision:
         started = time.perf_counter()
@@ -183,14 +222,22 @@ class StorageApi:
         return space, rel, pin or client_pin
 
     def _guard(self, grant: authz.Grant, fn):
-        """Run an engine call for a grant. For a share, a replaced target suspends the
-        share and is reported like any unavailable item (nothing about the replacement)."""
+        """Run an engine call for a grant. For a share whose object is no longer at its
+        recorded location (renamed, moved or replaced since), the reference is re-resolved
+        (recording a relocation, or suspending the reference and its shares) and the
+        path-addressed request is reported like any unavailable item: it never reaches
+        another object and says nothing about what happened."""
         try:
             return fn()
         except StorageError as exc:
-            if exc.code == "identity_mismatch" and grant.basis == "share":
-                self._suspend(grant.share, "target_identity_mismatch")
-                raise StorageError("not_found", "share_target_replaced") from None
+            if exc.code in ("identity_mismatch", "not_found") and grant.basis == "share" and grant.ref is not None:
+                current = self.repo.get_ref(grant.ref["ref_id"])
+                if current is not None and current["state"] == "active":
+                    try:
+                        self.refs.resolve(current)
+                    except StorageError:
+                        pass
+                raise StorageError("not_found", "share_target_changed") from None
             raise
 
     # -- spaces ----------------------------------------------------------------------------------
@@ -210,7 +257,7 @@ class StorageApi:
                   "created_at": iso()}
         stored = self.repo.insert_space(record)
         recorded = stored["physical"]["identity"]
-        if (recorded["handle_type"], recorded["handle"]) != (identity["handle_type"], identity["handle"]):
+        if layout.pin_of(recorded) != layout.pin_of(identity):
             log.error("space %s directory does not match its record", space_id)
             raise StorageError("invalid_configuration", "space_identity_changed")
         return stored
@@ -323,14 +370,19 @@ class StorageApi:
                 raise StorageError("invalid_request", "rename keeps the folder; use move")
             grant = self.access(actor, space_id, parts, "rename")
             space, rel, pin = self._target(grant, parts, "rename", client_pin)
-            self.engine.rename(space, rel, target[-1], pin)
+            result = self.engine.rename(space, rel, target[-1], pin)
+            if result.get("method") != "unchanged":
+                self._after_change(lambda: self.refs.after_rename(space_id, parts, target, actor.event_actor()))
             return {"op": op, "space_id": space_id, "path": fs_path(fs.join(target))}
         if op == "move":
             source = self.access(actor, space_id, parts, "remove")        # mutation of the source
             dest = self.access(actor, target_space_id, target[:-1], "create")  # independently
             sspace, srel, pin = self._target(source, parts, "remove", client_pin)
             tspace, trel, _ = self._target(dest, target[:-1], "create")
-            self.engine.move(sspace, srel, tspace, trel, target[-1], pin)
+            result = self.engine.move(sspace, srel, tspace, trel, target[-1], pin)
+            if result.get("method") != "unchanged":
+                self._after_change(lambda: self.refs.after_move(space_id, parts, target_space_id, target,
+                                                                actor.event_actor()))
             return {"op": op, "space_id": target_space_id, "path": fs_path(fs.join(target))}
         if op == "copy":
             source = self.access(actor, space_id, parts, "read")
@@ -342,6 +394,229 @@ class StorageApi:
                     "files": result["files"], "directories": result["directories"], "bytes": result["bytes"],
                     "skipped": [{"path": fs_path(s["path"]), "reason": s["reason"]} for s in result["skipped"]]}
         raise StorageError("invalid_request", "op")
+
+    @staticmethod
+    def _after_change(fn) -> None:
+        """Record a filesystem change in the references it moved (after the change itself).
+        Best effort: if this fails, the next resolution finds each object by its handle."""
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - logged; resolution repairs
+            log.warning("reference update deferred to resolution: %s", getattr(exc, "code", type(exc).__name__))
+
+    # -- references (RI-3c) ---------------------------------------------------------------------
+    def _ref_context(self, actor, ref_id: str) -> tuple[dict, str]:
+        """(reference, basis) from metadata only: ``space`` (owner or project member of the
+        reference's space); ``share`` (an active share bound to this reference, whose owner
+        is active); ``within`` (the principal holds an active folder share in that space and
+        either made this reference or its recorded location lies beneath the shared folder's:
+        a recipient's reference to one item of a shared folder, spike F7/F8). A basis only
+        allows the reference to be resolved: access is still decided on its current location.
+        Otherwise: ``reference_suspended`` for a recipient whose share was suspended because
+        the object was replaced, ``access_revoked`` for a recipient whose grant was revoked,
+        else ``not_found``. None of these depends on whether the object exists, and nothing
+        has touched the filesystem yet."""
+        if not isinstance(ref_id, str) or not REF_ID.fullmatch(ref_id):
+            raise StorageError("invalid_request", "ref_id")
+        ref = self.repo.get_ref(ref_id)
+        if ref is None:
+            raise StorageError("not_found", "no_reference")
+        self.refs.check_deployment(ref)
+        space_decision = self.decide(actor, ref["space_id"], (), "metadata")
+        if space_decision.allowed and space_decision.grant.basis != "share":
+            return ref, "space"
+        mine = [s for s in self.repo.shares_for_ref(ref_id, ("active", "suspended", "revoked"))
+                if s["recipient_principal_id"] == actor.principal_id]
+        owner_active = bool(mine) and self.statuses.is_active(mine[0]["owner_principal_id"])
+        if owner_active and any(s["state"] == "active" for s in mine):
+            return ref, "share"
+        if owner_active and any(s["state"] == "suspended" and s.get("suspended_reason") == "target_identity_mismatch"
+                                for s in mine):
+            raise StorageError("reference_suspended", "share_suspended")
+        if any(s["state"] == "revoked" for s in mine) and not any(s["state"] != "revoked" for s in mine):
+            raise StorageError("access_revoked", "share_revoked")
+        if not mine and self._within_share(actor, ref):
+            return ref, "within"
+        raise StorageError("not_found", "no_basis_for_reference")
+
+    def _within_share(self, actor, ref: dict) -> bool:
+        if not ref["space_id"].startswith("personal:") or ref["space_id"] == f"personal:{actor.principal_id}":
+            return False
+        shares = [s for s in self.repo.active_shares_to(actor.principal_id, ref["space_id"])
+                  if s.get("ref_id") and s["kind"] == "folder"]
+        if not shares or not self.statuses.is_active(shares[0]["owner_principal_id"]):
+            return False
+        creator = ref.get("created_by") or {}
+        if creator.get("principal_id") == actor.principal_id:
+            return True
+        where = refmod.parts_of(ref)
+        for folder in self.repo.get_refs([s["ref_id"] for s in shares]).values():
+            scope = refmod.parts_of(folder)
+            if folder["state"] == "active" and scope and where[:len(scope)] == scope and where != scope:
+                return True
+        return False
+
+    def _ref_op(self, actor, ref_id: str, sub: tuple[bytes, ...], action: str, fn):
+        """Resolve, decide on the current location, run ``fn(space, rel, pin)`` pinned to the
+        referenced object. Returns (reference, basis, grant, result)."""
+        ref, basis = self._ref_context(actor, ref_id)
+        if ref["state"] != "active":
+            if basis == "space":
+                raise StorageError(refmod.state_error(ref), f"reference_{ref['state']}")
+            raise StorageError("reference_suspended" if ref["state"] == "suspended" else "not_found", "reference")
+        for attempt in range(2):
+            try:
+                ref, _ = self.refs.resolve(ref)
+            except StorageError as exc:
+                if basis == "share" and exc.code == "reference_missing":
+                    raise StorageError("not_found", exc.reason) from None
+                if basis == "within" and exc.code in ("reference_missing", "reference_suspended"):
+                    raise StorageError("not_found", exc.reason) from None
+                raise
+            location = refmod.parts_of(ref)
+            parts = location + sub
+            grant = self.access(actor, ref["space_id"], parts, action)
+            space, rel, pin = authz.engine_target(grant, parts, action=action,
+                                                  anchor=(location, refmod.pin_of(ref)))
+            try:
+                return ref, basis, grant, fn(space, rel, pin)
+            except StorageError as exc:
+                if exc.code not in ("identity_mismatch", "not_found"):
+                    raise
+                fresh = self.repo.get_ref(ref_id)
+                if attempt or fresh is None:
+                    raise StorageError("not_found" if exc.code == "not_found" else "concurrent_change",
+                                       "reference_changed_during_operation") from None
+                ref = fresh   # moved between resolution and operation: resolve once more
+        raise StorageError("concurrent_change", "reference")
+
+    def create_ref(self, actor, space_id: str, path: dict, expected: dict | None) -> tuple[dict, bool]:
+        """Create (or return) the reference of the object at ``path``: for the owner or a
+        project member anywhere in the space; for a share recipient only beneath a shared
+        folder (an item of a file share already has the share's reference). A reference
+        grants nothing by itself, so this opens no path to re-sharing: sharing needs
+        ownership, and every use of the reference is decided at its current location."""
+        parts = parse_fs_path(path)
+        if not parts:
+            raise StorageError("invalid_request", "reference a file or folder, not the whole space")
+        grant = self.access(actor, space_id, parts, "metadata")
+        if grant.basis == "share":
+            if grant.scope_kind == "file" or parts == grant.scope:
+                return self.refs.public(grant.ref, full=False), False
+        space, rel, pin = self._target(grant, parts, "metadata", parse_identity(expected))
+        meta = self.engine.stat(space, rel, pin, physical=True)
+        ref, created = self.refs.create(space_id, parts, meta, actor.event_actor())
+        if not created and ref["last_path"]["raw"] != fs_path(fs.join(parts))["raw"]:
+            ref = self.refs.relocate(ref, fs.join(parts), via="api", actor=actor.event_actor()) or \
+                self.repo.get_ref(ref["ref_id"])
+        return self.refs.public(ref, full=grant.basis != "share"), created
+
+    def _ref_view(self, ref: dict, basis: str, grant) -> dict:
+        return {"ref": self.refs.public(ref, full=basis == "space"), "access": grant.level}
+
+    def get_ref(self, actor, ref_id: str) -> dict:
+        ref, basis, grant, meta = self._ref_op(actor, ref_id, (), "metadata",
+                                               lambda sp, rel, pin: self.engine.stat(sp, rel, pin, physical=True))
+        out = self._ref_view(ref, basis, grant)
+        out["item"] = self._meta_doc(ref["space_id"], refmod.parts_of(ref), meta, grant)
+        return out
+
+    def ref_metadata(self, actor, ref_id: str, raw: str | None) -> dict:
+        sub = parse_path(raw)
+        ref, basis, grant, meta = self._ref_op(actor, ref_id, sub, "metadata",
+                                               lambda sp, rel, pin: self.engine.stat(sp, rel, pin, physical=True))
+        out = self._meta_doc(ref["space_id"], refmod.parts_of(ref) + sub, meta, grant)
+        out["ref_id"] = ref_id
+        return out
+
+    def ref_entries(self, actor, ref_id: str, raw: str | None) -> dict:
+        sub = parse_path(raw)
+        ref, basis, grant, result = self._ref_op(actor, ref_id, sub, "list",
+                                                 lambda sp, rel, pin: self.engine.list_directory(sp, rel))
+        out = self._entries_doc(ref["space_id"], refmod.parts_of(ref) + sub, result)
+        out["ref_id"] = ref_id
+        return out
+
+    def open_ref_content(self, actor, ref_id: str, raw: str | None):
+        sub = parse_path(raw)
+        _, _, _, reader = self._ref_op(actor, ref_id, sub, "read",
+                                       lambda sp, rel, pin: self.engine.open_reader(sp, rel, pin))
+        return reader
+
+    def ref_operation(self, actor, ref_id: str, body: dict) -> dict:
+        """``copy`` from a reference (the only operation through a reference in RI-3c): the
+        destination is authorized independently and gets an independent object that carries
+        no share and no reference."""
+        if body.get("op") != "copy":
+            raise StorageError("invalid_request", "op")
+        sub = parse_fs_path(body.get("path"))
+        target_space_id = body.get("target_space_id")
+        target = parse_fs_path(body.get("target_path"))
+        if not target_space_id or not target:
+            raise StorageError("invalid_request", "target_space_id and target_path required")
+        dest = self.access(actor, target_space_id, target[:-1], "create")
+        tspace, trel, _ = self._target(dest, target[:-1], "create")
+        _, _, _, result = self._ref_op(actor, ref_id, sub, "read",
+                                       lambda sp, rel, pin: self.engine.copy(sp, rel, tspace, trel, target[-1], pin))
+        return {"op": "copy", "space_id": target_space_id, "path": fs_path(fs.join(target)), "files": result["files"],
+                "directories": result["directories"], "bytes": result["bytes"],
+                "skipped": [{"path": fs_path(s["path"]), "reason": s["reason"]} for s in result["skipped"]]}
+
+    def reconfirm_ref(self, actor, ref_id: str, expected: dict | None, resume_shares: bool) -> dict:
+        """The owner (or a member with write access to a project) confirms that the object now
+        at the reference's location is the referenced item: the reference is bound to it
+        (``ref.reconfirmed``) and, if asked, the shares its loss suspended are resumed. The
+        caller must name the identity it confirms (``expected_identity``, from metadata it
+        read), so a replacement in the meantime cannot be confirmed by accident."""
+        pin = parse_identity(expected)
+        if pin is None:
+            raise StorageError("invalid_request", "expected_identity required")
+        ref, basis = self._ref_context(actor, ref_id)
+        if basis != "space":
+            raise StorageError("access_denied", "only the owner confirms a reference")
+        parts = refmod.parts_of(ref)
+        grant = self.access(actor, ref["space_id"], parts, "rename")
+        space, rel, _ = self._target(grant, parts, "metadata")
+        meta = self.engine.stat(space, rel, pin, physical=True)
+
+        def eligible(pid: str) -> bool:
+            try:
+                self.statuses.require_eligible(pid)
+                return True
+            except StorageError:
+                return False
+        updated, resumed = self.refs.reconfirm(ref, meta, actor.event_actor(), resume_shares=bool(resume_shares),
+                                               eligible=eligible)
+        return {"ref": self.refs.public(updated, full=True), "resumed_shares": resumed}
+
+    def _meta_doc(self, space_id, parts, meta, grant) -> dict:
+        out = {"space_id": space_id, "path": fs_path(fs.join(parts)), "name": fs_path(parts[-1] if parts else b""),
+               "kind": meta["kind"], "supported": meta["supported"], "access": grant.level,
+               "snapshot": {"size": meta.get("size") or 0, "mtime_ns": meta["mtime_ns"], "ctime_ns": meta["ctime_ns"],
+                            "observed_at": iso()}}
+        if meta.get("size") is not None:
+            out["size"] = meta["size"]
+        if not meta["supported"]:
+            out["unsupported_reason"] = meta.get("unsupported_reason") if meta.get(
+                "unsupported_reason") in UNSUPPORTED_REASONS else "unreadable"
+        if meta.get("physical_identity"):
+            out["physical_identity"] = meta["physical_identity"]
+        return out
+
+    @staticmethod
+    def _entries_doc(space_id, parts, result) -> dict:
+        observed = iso()
+        entries = []
+        for e in result["entries"]:
+            entry = {"name": fs_path(e["name"]), "kind": e["kind"], "supported": e["supported"]}
+            if not e["supported"]:
+                reason = e.get("unsupported_reason")
+                entry["unsupported_reason"] = reason if reason in UNSUPPORTED_REASONS else "unreadable"
+            if e.get("mtime_ns") is not None:
+                entry["snapshot"] = {"size": e.get("size") or 0, "mtime_ns": e["mtime_ns"], "ctime_ns": e["ctime_ns"],
+                                     "observed_at": observed}
+            entries.append(entry)
+        return {"space_id": space_id, "path": fs_path(fs.join(parts)), "entries": entries}
 
     # -- projects -----------------------------------------------------------------------------------
     def project_doc(self, doc: dict) -> dict:
@@ -466,48 +741,67 @@ class StorageApi:
     def share_doc(self, doc: dict) -> dict:
         return strip(doc, SHARE_INTERNAL)
 
-    def create_share(self, actor, space_id: str, path: dict, recipient: str, expected: dict | None) -> tuple[dict, bool]:
-        if self.settings.sharing != "identity-pinned":
+    def create_share(self, actor, space_id: str | None, path: dict | None, recipient: str, expected: dict | None,
+                     ref_id: str | None = None) -> tuple[dict, bool]:
+        """A read-only grant of one file or folder of the acting principal's Personal space to
+        one recipient, bound to the object's stable reference (``identity_binding: ref``).
+        Either ``ref_id`` (an existing reference) or ``space_id`` + ``path`` (the reference is
+        created or reused). Idempotent per (reference, recipient)."""
+        if self.settings.sharing != "ref":
             raise StorageError("access_denied", "sharing_disabled")
-        parts = parse_fs_path(path)
-        if not parts:
-            raise StorageError("invalid_request", "share a file or folder, not the whole space")
         require_pid(recipient, "recipient_principal_id")
         if recipient == actor.principal_id:
             raise StorageError("invalid_request", "owner and recipient must differ")
-        grant = self.access(actor, space_id, parts, "share")
-        self.statuses.require_eligible(recipient)
-        space, rel, pin = self._target(grant, parts, "metadata", parse_identity(expected))
-        meta = self.engine.stat(space, rel, pin, physical=True)
-        if not meta["supported"] or meta["kind"] not in ("file", "directory") or "physical_identity" not in meta:
-            raise StorageError("unsupported_item", "cannot share this item")
-        identity = meta["physical_identity"]
-        kind = "file" if meta["kind"] == "file" else "folder"
+        if ref_id is not None:
+            if space_id is not None or path is not None:
+                raise StorageError("invalid_request", "give ref_id or space_id and path, not both")
+            pin = parse_identity(expected)
+            ref, _, _, meta = self._ref_op(actor, ref_id, (), "share",
+                                           lambda sp, rel, p: self.engine.stat(sp, rel, p, physical=True))
+            if pin is not None and not refmod.same_identity(ref["identity"], expected):
+                raise StorageError("identity_mismatch", "expected_identity differs from the reference")
+            self.statuses.require_eligible(recipient)
+        else:
+            if space_id is None or path is None:
+                raise StorageError("invalid_request", "ref_id or space_id and path required")
+            parts = parse_fs_path(path)
+            if not parts:
+                raise StorageError("invalid_request", "share a file or folder, not the whole space")
+            grant = self.access(actor, space_id, parts, "share")
+            self.statuses.require_eligible(recipient)
+            space, rel, pin = self._target(grant, parts, "metadata", parse_identity(expected))
+            meta = self.engine.stat(space, rel, pin, physical=True)
+            ref, created_ref = self.refs.create(space_id, parts, meta, actor.event_actor())
+            if not created_ref and ref["last_path"]["raw"] != fs_path(fs.join(parts))["raw"]:
+                ref = self.refs.relocate(ref, fs.join(parts), via="api", actor=actor.event_actor()) or \
+                    self.repo.get_ref(ref["ref_id"])
+        if ref["state"] != "active" or not ref["space_id"].startswith("personal:"):
+            raise StorageError("not_found", "reference_not_shareable")
+        kind = "file" if ref["kind"] == "file" else "folder"
         for attempt in range(3):
             share_id = "s_" + new_hex32()
             event = new_event("share.created", actor=actor.event_actor(), principals=[recipient],
-                              subject={"share_id": share_id, "space_id": space_id}, detail={"kind": kind})
+                              subject={"share_id": share_id, "space_id": ref["space_id"], "ref_id": ref["ref_id"]},
+                              detail={"kind": kind})
             doc = {"_id": share_id, "share_id": share_id, "kind": kind, "owner_principal_id": actor.principal_id,
-                   "recipient_principal_id": recipient, "access": "read", "identity_binding": "pinned_path",
-                   "target": {"space_id": space_id, "path": fs_path(fs.join(parts)), "identity": identity},
+                   "recipient_principal_id": recipient, "access": "read", "identity_binding": "ref",
+                   "ref_id": ref["ref_id"],
+                   "target": {"space_id": ref["space_id"], "path": ref["last_path"], "identity": ref["identity"]},
                    "state": "active", "created_at": iso(), "created_by": actor.event_actor(),
                    "pending_events": [event]}
             if kind == "file":
-                doc["bound_identity"] = identity
+                doc["bound_identity"] = ref["identity"]
             stored, created = self.repo.insert_share(doc)
             if created:
                 self.relay.flush_quietly("shares", share_id)
-                return self.share_doc(stored), True
-            same = (stored["target"]["identity"]["handle_type"], stored["target"]["identity"]["handle"]) == \
-                   (identity["handle_type"], identity["handle"])
-            if same:
-                return self.share_doc(stored), False   # idempotent repeat
-            # The active share points at a previous object at this path: it never applied to
-            # the new one. Suspend it and grant the new object explicitly.
-            self._suspend(stored, "target_identity_mismatch")
+            return self.share_doc(stored), created
         raise StorageError("concurrent_change", "share changed concurrently")
 
     def list_shares(self, actor, role: str) -> dict:
+        """Grants made (owner) or received (recipient), with the current state and location of
+        each grant's reference (``refs``). For a recipient the references are re-verified
+        first (bounded), so a renamed shared object is listed where it is now; grants whose
+        reference became unusable are no longer listed (the frontend refreshes its list)."""
         if role == "owner":
             shares = [s for s in self.repo.shares_by_owner(actor.principal_id) if s["state"] != "revoked"]
         elif role == "recipient":
@@ -515,7 +809,21 @@ class StorageApi:
                       and self.statuses.is_active(s["owner_principal_id"])]
         else:
             raise StorageError("invalid_request", "role")
-        return {"shares": [self.share_doc(s) for s in shares]}
+        ids = [s["ref_id"] for s in shares if s.get("ref_id")]
+        refs = self.repo.get_refs(ids)
+        if role == "recipient":
+            for ref in list(refs.values())[:MAX_REFRESH]:
+                if ref["state"] == "active":
+                    try:
+                        refs[ref["ref_id"]], _ = self.refs.resolve(ref)
+                    except StorageError as exc:
+                        if exc.code in ("storage_unavailable", "storage_timeout", "metadata_unavailable"):
+                            raise
+                        refs[ref["ref_id"]] = self.repo.get_ref(ref["ref_id"]) or ref   # listed as recorded
+            shares = [s for s in shares if refs.get(s.get("ref_id"), {}).get("state") == "active"]
+            refs = {s["ref_id"]: refs[s["ref_id"]] for s in shares}
+        return {"shares": [self.share_doc(s) for s in shares],
+                "refs": {i: self.refs.public(r, full=role == "owner") for i, r in refs.items()}}
 
     def _visible_share(self, actor, share_id: str) -> dict:
         if not isinstance(share_id, str) or not re.fullmatch(r"s_[0-9a-f]{32}", share_id):
@@ -536,8 +844,11 @@ class StorageApi:
         share = self._visible_share(actor, share_id)
         if share["owner_principal_id"] != actor.principal_id:
             raise StorageError("access_denied", "only the owner revokes")
+        subject = {"share_id": share_id, "space_id": share["target"]["space_id"]}
+        if share.get("ref_id"):
+            subject["ref_id"] = share["ref_id"]
         event = new_event("share.revoked", actor=actor.event_actor(), principals=[share["recipient_principal_id"]],
-                          subject={"share_id": share_id, "space_id": share["target"]["space_id"]})
+                          subject=subject)
         updated = self.repo.transition_share(share_id, ("active", "suspended"),
                                              {"state": "revoked", "revoked_at": iso(), "revoked_by": actor.event_actor()},
                                              [event])
@@ -545,15 +856,6 @@ class StorageApi:
             return self.share_doc(self.repo.get_share(share_id))   # already revoked: idempotent
         self.relay.flush_quietly("shares", share_id)
         return self.share_doc(updated)
-
-    def _suspend(self, share: dict, reason: str) -> None:
-        event = new_event("share.suspended", actor={"kind": "service", "name": "research-storage"},
-                          principals=[share["recipient_principal_id"]],
-                          subject={"share_id": share["share_id"], "space_id": share["target"]["space_id"]},
-                          detail={"reason": reason})
-        if self.repo.transition_share(share["share_id"], ("active",), {"state": "suspended", "suspended_reason": reason},
-                                      [event]) is not None:
-            self.relay.flush_quietly("shares", share["share_id"])
 
     # -- administration ------------------------------------------------------------------------------
     def invalidate_status(self, caller, principal_id: str) -> dict:

@@ -659,8 +659,9 @@ def _reserve_and_rename(anchor: Anchor, source_parent: Node, source_name: bytes,
 
 # --------------------------------------------------------- object handle ---
 # name_to_handle_at: the kernel's persistent handle (what an NFS server hands clients).
-# Not reused after delete+recreate, stable across renames. Obtaining one needs no
-# privilege; opening by handle (RI-3c) does and is never done here.
+# Not reused after delete+recreate; its object part is stable across renames and moves
+# (see identity_key). Obtaining one needs no privilege; opening by handle needs
+# CAP_DAC_READ_SEARCH and is never done here (D-72).
 
 AT_EMPTY_PATH = 0x1000
 MAX_HANDLE_BYTES = 128
@@ -708,13 +709,55 @@ def object_handle(fd: int) -> tuple[int, bytes]:
 # ------------------------------------------------------------ identity pins ---
 # RI-3b: authorization that is bound to one physical object (a share target, a space
 # directory) is checked by comparing the kernel handle of the *descriptor the operation
-# then uses*, never by re-resolving a path. A rename keeps the handle; a replacement
-# (delete + create, editor save by rename, inode reuse) changes it. Durable references
-# that follow renames by handle are RI-3c.
+# then uses*, never by re-resolving a path. A rename keeps the handle's object part; a
+# replacement (delete + create, editor save by rename, inode reuse) changes it. RI-3c's
+# durable references (refs.py) find a renamed or moved object by this identity.
 
-@dataclass(frozen=True)
+# RI-3c (D-73): a handle may carry the object's *parent directory* as well as the object.
+# Linux knfsd exports with connectable handles (subtree_check; seen on the production NAS:
+# btrfs, fileid type 0x4e) encode the parent's object id in every file handle, so a file
+# moved to another directory gets a different handle from the server (the client shows it
+# after its next lookup or READDIRPLUS), while the object is the same. Identity is
+# therefore compared on the handle's *object part*: the parent fields of the standard
+# layouts below are dropped; every other layout is compared whole (fail closed: a moved
+# object may then look absent, never another object look present). The stored handle is
+# always the full kernel handle.
+
+NFS_CLIENT_HANDLE = 19           # fs/nfs/export.c: fileid hi/lo, i_mode type, struct nfs_fh
+_KNFSD_FSID_LEN = {0: 8, 1: 4, 2: 12, 3: 4, 4: 8, 5: 8, 6: 16, 7: 24}   # fs/nfsd/nfsfh.h key_len()
+_OBJECT_FILEID_LEN = {           # include/linux/exportfs.h: bytes that identify the object itself
+    0x01: 8,   # FILEID_INO32_GEN
+    0x02: 8,   # FILEID_INO32_GEN_PARENT: ino32, gen32 | parent
+    0x4d: 20,  # FILEID_BTRFS_WITHOUT_PARENT: objectid64, root64, gen32
+    0x4e: 20,  # FILEID_BTRFS_WITH_PARENT: ... | parent objectid64, parent gen32
+    0x4f: 20,  # FILEID_BTRFS_WITH_PARENT_ROOT: ... | parent objectid64, gen32, root64
+    0x81: 12,  # FILEID_INO64_GEN
+    0x82: 12,  # FILEID_INO64_GEN_PARENT: ino64, gen32 | parent
+}
+
+
+def identity_key(handle_type: int, raw: bytes) -> bytes:
+    """The parent-independent part of a handle (see above); the whole handle otherwise."""
+    whole = handle_type.to_bytes(4, "little", signed=True) + raw
+    if handle_type == 2 and len(raw) in (12, 16):            # local FILEID_INO32_GEN_PARENT
+        return (1).to_bytes(4, "little") + raw[:8]
+    if handle_type != NFS_CLIENT_HANDLE or len(raw) < 18:
+        return whole
+    size = int.from_bytes(raw[12:14], "little")
+    data = raw[14:14 + size]
+    if len(data) != size or size < 4 or data[0] != 1:
+        return whole
+    fsid_len = _KNFSD_FSID_LEN.get(data[2])
+    keep = _OBJECT_FILEID_LEN.get(data[3])
+    if fsid_len is None or keep is None or len(data) < 4 + fsid_len + keep:
+        return whole
+    return b"nfs1" + raw[:12] + data[:4 + fsid_len + keep]
+
+
+@dataclass(frozen=True, eq=False)
 class Pin:
-    """An expected physical identity: the (handle_type, handle) name_to_handle_at gives."""
+    """An expected physical identity: the (handle_type, handle) name_to_handle_at gives.
+    Equality compares ``identity_key`` (the object, not its parent directory)."""
     handle_type: int
     handle: bytes
 
@@ -722,6 +765,16 @@ class Pin:
     def of(cls, fd: int) -> "Pin":
         kind, raw = object_handle(fd)
         return cls(kind, raw)
+
+    @property
+    def key(self) -> bytes:
+        return identity_key(self.handle_type, self.handle)
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, Pin) and self.key == other.key
+
+    def __hash__(self) -> int:
+        return hash(self.key)
 
 
 def check_pin(fd: int, pin: Pin, reason: str = "identity_changed") -> None:
@@ -746,3 +799,124 @@ def inspect_pinned(anchor: Anchor, directory: Node, name: bytes, pin: Pin) -> In
     with node:
         check_pin(node.fd, pin)
         return node.info
+
+
+# ------------------------------------------------------- locate by handle ---
+# RI-3c: find an object by its kernel handle *inside one directory tree* (a space),
+# without CAP_DAC_READ_SEARCH. open_by_handle_at would find it anywhere on the
+# filesystem and needs a capability that also opens every other object on that filesystem
+# (docs/ARCHITECTURE.md §13.4); this search can only ever return a path it walked from the
+# space's verified base, so containment holds by construction.
+
+@dataclass(frozen=True)
+class Located:
+    """``found``: ``parts`` (relative to the base) name an object whose handle equals the
+    pin, opened without following anything; ``absent``: the whole tree was searched and
+    no such object is in it; ``incomplete``: the budget ran out or a directory could not
+    be read, so absence is not proven (callers fail closed without recording anything)."""
+    status: str
+    parts: tuple[bytes, ...] | None = None
+    info: Info | None = None
+    directories: int = 0
+    entries: int = 0
+
+
+def locate(anchor: Anchor, base: Node, pin: Pin, inode: int, hint: tuple[bytes, ...] = (), *,
+           max_directories: int = 20000, max_entries: int = 500000, deadline: float | None = None) -> Located:
+    """Search the tree below ``base`` for the object with handle ``pin``.
+
+    Candidates are entries whose ``d_ino`` equals ``inode`` (no stat per entry); each is
+    opened ``O_PATH|O_NOFOLLOW`` from its verified parent and accepted only if its handle,
+    taken from that descriptor, equals ``pin`` (an inode number alone is never identity).
+    The directories along ``hint`` (the last known path) are searched first, deepest
+    first, because renames within a folder and moves to a nearby folder are the common
+    cases; then the whole tree, breadth first. Symlinks are never followed, mount
+    crossings never entered, reserved names skipped."""
+    import time as _time
+    from . import layout as _layout  # reserved names (layout imports this module)
+
+    if base.kind != DIRECTORY:
+        raise FsError(_refusal(base.info))
+    seen: set[tuple[int, int]] = set()
+    directories = entries = 0
+    complete = True
+    order: list[tuple[bytes, ...]] = [hint[:i] for i in range(len(hint) - 1, -1, -1)] if hint else [()]
+    queue: list[tuple[bytes, ...]] = []
+    phase_priority = True
+
+    def budget_left() -> bool:
+        return (directories < max_directories and entries < max_entries
+                and (deadline is None or _time.monotonic() < deadline))
+
+    while True:
+        if phase_priority and not order:
+            phase_priority = False
+            queue = [()]
+        source = order if phase_priority else queue
+        if not source:
+            break
+        if not budget_left():
+            return Located("incomplete", directories=directories, entries=entries)
+        parts = source.pop(0)
+        try:
+            node = walk(anchor, parts, start=base) if parts else Node(base.fd, base.info, owned=False)
+        except FsError as exc:
+            if not phase_priority or exc.reason not in ("not_found", "not_directory"):
+                complete = False  # a directory vanished or is unreadable while searching
+            continue
+        with node:
+            if node.kind != DIRECTORY:
+                if not phase_priority and node.info.detail != MOUNT:
+                    complete = False
+                continue
+            key = node.info.identity
+            check = key not in seen          # searched in the priority phase: only descend now
+            if check:
+                seen.add(key)
+                directories += 1
+            elif phase_priority:
+                continue
+            try:
+                fd = open_directory(anchor, node)
+            except FsError:
+                complete = False
+                continue
+            try:
+                with os.scandir(fd) as listing:
+                    found_dirs = []
+                    for entry in listing:
+                        entries += 1
+                        if not entries & 1023 and not budget_left():
+                            # one huge directory must not outlast the bound (RI-3c acceptance)
+                            return Located("incomplete", directories=directories, entries=entries)
+                        name = os.fsencode(entry.name)
+                        if _layout.reserved(name):
+                            continue
+                        try:
+                            candidate = entry.inode() == inode
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                        except OSError:
+                            complete = False
+                            continue
+                        if candidate and check:
+                            try:
+                                child = _open_child(anchor, node.fd, name, None)
+                            except FsError as exc:
+                                if exc.reason != "not_found":
+                                    complete = False
+                                continue
+                            with child:
+                                if child.info.detail != MOUNT:
+                                    try:
+                                        match = Pin.of(child.fd) == pin
+                                    except FsError:
+                                        match = False
+                                    if match:
+                                        return Located("found", parts + (name,), child.info, directories, entries)
+                        if is_dir:
+                            found_dirs.append(parts + (name,))
+                    if not phase_priority:
+                        queue.extend(found_dirs)
+            finally:
+                os.close(fd)
+    return Located("absent" if complete else "incomplete", directories=directories, entries=entries)

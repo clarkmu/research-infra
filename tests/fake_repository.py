@@ -1,6 +1,7 @@
 """In-memory authorization repository for offline tests (semantics of mongorepo.MongoRepository:
-single-document atomicity, compare-and-set on grants_version, one active share per target
-path and recipient, idempotent outbox by event_id). ``down`` simulates an unreachable database."""
+single-document atomicity, compare-and-set on grants_version and on reference versions, one
+active ref grant per (reference, recipient), one active reference per (space, handle),
+idempotent outbox by event_id). ``down`` simulates an unreachable database."""
 from __future__ import annotations
 
 import copy
@@ -16,6 +17,7 @@ class FakeRepository:
         self.down = False
         self.deployment_doc = {"_id": "deployment", "storage_id": storage_id, "schema_version": SCHEMA_VERSION}
         self.spaces, self.projects, self.shares, self.status, self.outbox = {}, {}, {}, {}, {}
+        self.refs = {}
         self.seq = 0
         self.fail_after_cas = False  # simulate a crash after the change, before the relay
 
@@ -82,12 +84,84 @@ class FakeRepository:
         self._check()
         with self.lock:
             for s in self.shares.values():
-                if (s["state"] == "active" and s["target"]["space_id"] == doc["target"]["space_id"]
-                        and s["target"]["path"]["raw"] == doc["target"]["path"]["raw"]
+                if (s["state"] == "active" and s.get("identity_binding") == "ref" and doc.get("identity_binding") == "ref"
+                        and s.get("ref_id") == doc.get("ref_id")
                         and s["recipient_principal_id"] == doc["recipient_principal_id"]):
                     return self._c(s), False
             self.shares[doc["_id"]] = self._c(doc)
             return self._c(doc), True
+
+    def shares_for_ref(self, ref_id, states=("active", "suspended")):
+        self._check()
+        with self.lock:
+            return [self._c(s) for s in sorted(self.shares.values(), key=lambda s: s["created_at"])
+                    if s.get("ref_id") == ref_id and s["state"] in states]
+
+    def legacy_pinned_shares(self):
+        self._check()
+        with self.lock:
+            return [self._c(s) for s in self.shares.values()
+                    if s.get("identity_binding") == "pinned_path" and s["state"] in ("active", "suspended")]
+
+    # references
+    def get_ref(self, ref_id):
+        self._check()
+        with self.lock:
+            return self._c(self.refs.get(ref_id))
+
+    def get_refs(self, ref_ids):
+        self._check()
+        with self.lock:
+            return {i: self._c(self.refs[i]) for i in set(ref_ids) if i in self.refs}
+
+    def _active_for(self, doc):
+        for r in self.refs.values():
+            if (r["state"] == "active" and r["space_id"] == doc["space_id"] and r["_id"] != doc["_id"]
+                    and r["object_key"] == doc["object_key"]):
+                return r
+        return None
+
+    def insert_ref(self, doc):
+        self._check()
+        with self.lock:
+            existing = self._active_for(doc) if doc["state"] == "active" else None
+            if existing is not None:
+                return self._c(existing), False
+            if doc["_id"] in self.refs:
+                return None, False
+            self.refs[doc["_id"]] = self._c(doc)
+            return self._c(doc), True
+
+    def cas_ref(self, ref_id, expected_version, set_fields, events, transition=None, unset=()):
+        self._check()
+        with self.lock:
+            doc = self.refs.get(ref_id)
+            if doc is None or doc["version"] != expected_version:
+                return None
+            candidate = {**self._c(doc), **self._c(set_fields)}
+            for key in unset:
+                candidate.pop(key, None)
+            if candidate["state"] == "active" and self._active_for(candidate) is not None:
+                raise StorageError("already_exists", "the object already has an active reference")
+            candidate["version"] += 1
+            candidate["pending_events"] = doc["pending_events"] + self._c(events)
+            if transition is not None:
+                candidate["transitions"] = (doc["transitions"] + [self._c(transition)])[-20:]
+            self.refs[ref_id] = candidate
+            return self._c(candidate)
+
+    def refs_at_or_below(self, space_id, location_key):
+        self._check()
+        with self.lock:
+            return [self._c(r) for r in self.refs.values() if r["space_id"] == space_id and
+                    (r["location_key"] == location_key or r["location_key"].startswith(location_key + "2f"))]
+
+    def refs_page(self, after_id, limit, states=("active",)):
+        self._check()
+        with self.lock:
+            rows = sorted((r for r in self.refs.values() if r["state"] in states and (not after_id or r["_id"] > after_id)),
+                          key=lambda r: r["_id"])
+            return [self._c(r) for r in rows[:limit]]
 
     def active_shares_to(self, recipient, space_id):
         self._check()
@@ -131,12 +205,13 @@ class FakeRepository:
             return self.status.pop(principal_id, None) is not None
 
     def _coll(self, name):
-        return {"projects": self.projects, "shares": self.shares}[name]
+        return {"projects": self.projects, "shares": self.shares, "file_refs": self.refs}[name]
 
     def docs_with_pending(self, limit):
         self._check()
         with self.lock:
-            return [(n, k) for n in ("projects", "shares") for k, d in self._coll(n).items() if d["pending_events"]][:limit]
+            return [(n, k) for n in ("projects", "shares", "file_refs") for k, d in self._coll(n).items()
+                    if d["pending_events"]][:limit]
 
     def pending_events(self, collection, doc_id):
         self._check()
@@ -169,6 +244,7 @@ class FakeRepository:
     def pending_summary(self):
         self._check()
         with self.lock:
-            events = [e for n in ("projects", "shares") for d in self._coll(n).values() for e in d["pending_events"]]
+            events = [e for n in ("projects", "shares", "file_refs") for d in self._coll(n).values()
+                      for e in d["pending_events"]]
         oldest = min((parse_iso(e["occurred_at"]) for e in events), default=None)
         return {"count": len(events), "oldest_age_seconds": None if oldest is None else (now() - oldest).total_seconds()}

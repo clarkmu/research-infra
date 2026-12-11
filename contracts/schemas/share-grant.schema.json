@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.research-infra.invalid/schemas/share-grant.schema.json",
   "title": "Sharing grant",
-  "description": "A read-only grant of one file or folder in the owner's Personal space to one recipient principal. Authoritative: storage service (research_storage.shares). Revocation sets revoked_at; records are never deleted. Identity binding (identity_binding): 'pinned_path' (RI-3b) binds the grant to target.path AND target.identity (the object's kernel handle when shared): access is decided on the path and checked against the handle on the descriptor the operation uses, so a renamed or moved object is unavailable to the recipient (fail closed, never followed) and a replaced object suspends the grant (target_identity_mismatch). Folder grants cover whatever is beneath the pinned folder; file grants only the pinned file (spike F3, F8). 'ref' (RI-3c) binds the grant to a stable reference (ref_id) that follows renames by handle. pinned_path grants are a development mechanism: the service refuses them in production until RI-3c. File grants are never mounted.",
+  "description": "A read-only grant of one file or folder in the owner's Personal space to one recipient principal. Authoritative: storage service (research_storage.shares). Revocation sets revoked_at; records are never deleted. identity_binding 'ref' (RI-3c, the only binding the service creates or honours): the grant is bound to a stable reference (ref_id, file-ref.schema.json); its scope is the reference's current verified location and its pin the reference's identity, so a renamed or moved object (within the Personal space) stays shared, and a replaced, deleted or moved-out object grants nothing (the reference leaves active and the grant is suspended: target_identity_mismatch or target_missing). target is a snapshot taken when the grant was made, never used for decisions. Folder grants cover whatever is beneath the referenced folder; file grants only the referenced file. 'pinned_path' (RI-3b development grants) is retired: such grants grant nothing and are revoked by the scoped discard procedure (D-70). File grants are never mounted.",
   "type": "object",
   "required": [
     "share_id",
@@ -30,11 +30,11 @@
       ]
     },
     "ref_id": {
-      "description": "Stable reference (RI-3c). Absent for pinned_path grants.",
+      "description": "The stable reference the grant is bound to (RI-3c).",
       "$ref": "common.schema.json#/$defs/ref_id"
     },
     "target": {
-      "description": "pinned_path grants: the shared object in the owner's Personal space, as shared.",
+      "description": "Snapshot of the shared object when the grant was made (space, location, identity). Informational: the reference (ref_id) is authoritative for where the object is.",
       "type": "object",
       "required": [
         "space_id",
@@ -79,6 +79,7 @@
       "enum": [
         "target_trashed",
         "target_identity_mismatch",
+        "target_missing",
         "owner_disabled"
       ]
     },
@@ -90,6 +91,13 @@
     },
     "revoked_by": {
       "$ref": "common.schema.json#/$defs/actor"
+    },
+    "created_by": {
+      "$ref": "common.schema.json#/$defs/actor"
+    },
+    "resumed_at": {
+      "description": "When the owner last resumed the grant after re-confirming its reference.",
+      "$ref": "common.schema.json#/$defs/timestamp"
     }
   },
   "allOf": [

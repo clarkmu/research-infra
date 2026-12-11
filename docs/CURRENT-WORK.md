@@ -2,11 +2,22 @@
 
 ## State (2026-12-10)
 
-**RI-3b is complete (centralized storage authorization and API), pending operator review.** No application is connected; RI-3c has not started.
+**RI-3c is complete (stable file identity and durable references), pending operator review.** No application is connected; RI-3d has not started.
+
+- **References:** `file_refs` (schema 3): a durable `ref_id` bound to one object's kernel handle in one space of one deployment, with last verified location, state (`active`, `suspended`, `missing`, `trashed` reserved), compare-and-set `version`, transitions and `ref.*` events (D-71). Created lazily; no inventory. `research_storage/refs.py`; routes `POST /v1/refs`, `GET /v1/refs/{id}`, `/entries`, `/metadata`, `/content`, `/operations` (copy), `/reconfirm` (OpenAPI 0.3.0).
+- **Resolution without privileges:** no `open_by_handle_at` and no `CAP_DAC_READ_SEARCH` (D-72; the capability reached files outside bind mounts on local ext4 and the NAS). A moved object is found by a bounded in-space search; negatives are confirmed twice; incomplete searches fail closed (`reference_unverifiable`).
+- **Identity on the NAS:** the NAS's file handles encode the parent directory (btrfs connectable handles); identity is compared on the handle's object part (D-73). Client remount stability **verified** by the operator run (Q-11: reboot and firmware remain open).
+- **Sharing:** every grant is `identity_binding: ref` (D-74): follows renames and moves inside the owner's Personal; replaced → suspended (`target_identity_mismatch`), deleted or moved out → suspended (`target_missing`); owner re-confirmation may resume grants. `pinned_path` retired; dev held 0 such grants (D-70). Errors `reference_missing`, `reference_suspended`, `reference_unverifiable`, `access_revoked` on reference routes (D-75).
+- **Outbox fix:** a timed-out insert that committed late can no longer appear behind a consumer's cursor (D-77).
+- **Dev:** `research_storage` schema 3 applied (retired index dropped, `file_refs` created); `ri-dev-storage-api` on `ri-storage-api:0.3.0`, no capabilities; `authz discard-pinned-shares --confirm-environment dev` revoked 0 grants; reconcile clean.
+- **Evidence** (`~/code/agent-reports/research-infra/RI-3c-evidence/`): `scripts/test.sh` 269 tests OK (43 new); contracts 21 schemas, 100 examples, 40 OpenAPI operations; reference acceptance `12102229` **156 checks, 0 failed** (local 79, NAS 77: lifecycle, sharing, spike F1–F8, stress, outbox against MongoDB, restart, reconcile, performance); handle probes on local and NAS (host and disposable containers); operator NAS remount run (all verdicts true, host mountinfo unchanged); regressions: RI-3b API acceptance `12102209` 265 checks 0 failed, RI-3a acceptance `ri3a-20261211T032859Z-0b2c2b` 78 PASS 0 FAIL, `db_test.py` 11/11, NAS revocation stress 30 cycles (4 401 reads after revoke, all 404); production snapshot diff = the dev API container's new image only.
+- **Measurements** (acceptance, median): verified reference 4.2 ms local / 7.0 ms NAS (path metadata 2.5 / 4.7 ms); recipient 4 KiB read by reference 7.9 / 12.2 ms (by path 4.7 / 6.7 ms); relocation found in a 1 000-directory space 50 ms / 0.72 s; deletion confirmed there 0.19 s / 1.1 s; under the rename-swap stress p95 52 / 61 ms.
+
+**RI-3b (complete): centralized storage authorization and API.**
 
 - **Authorization:** one decision point `authz.Policy.access(actor, space, path, action)` with owner, project and share grant sources; deny by default; `not_found` for anything not granted; permission matrix in `docs/ARCHITECTURE.md` §11.2.
 - **Delegation and status:** clients authenticate with a token (stored as SHA-256) **and** the kernel's `SO_PEERCRED` uid; `act_for_principals` clients name the principal in `X-Research-Principal`; the principal must be active with the application's `user` role in a bounded status mirror (synthetic source in dev; Keycloak at RI-8).
-- **Sharing:** read-only, one recipient, identity-pinned (D-64): rename or move fails closed, replacement suspends the grant, never transferred. Development only; durable sharing is RI-3c.
+- **Sharing (RI-3b form, superseded by RI-3c):** read-only, one recipient, identity-pinned (D-64).
 - **Metadata:** `research_storage` schema 2 (`spaces`, `projects`, `shares`, `principal_status`, `outbox`, validators and indexes); single-document commits with embedded events and a relay (D-61); `ri-storage authz reconcile`.
 - **Service:** FastAPI on a Unix socket, container `ri-dev-storage-api` (data uid, no capabilities, read-only rootfs, internal network only, no port), image `ri-storage-api:0.2.0` from a pinned base and hash-locked wheels. Dev clients `ri-dev-tools` and `ri-dev-ops`; two synthetic principals.
 - **Evidence** (`~/code/agent-reports/research-infra/RI-3b-evidence/`): `scripts/test.sh` 226 tests OK (42 new); contracts 21 schemas, 89 examples, 36 OpenAPI operations; live API acceptance run `12101735`: **261 checks, 0 failed** (local 135, NAS 126; `acceptance/api-acceptance.json`); NAS revocation stress, 30 cycles: no read started after a revoke returned succeeded (4 672 reads); RI-3a regressions: acceptance `ri3a-20261210T224715Z-85e9bb` 78 PASS, 0 FAIL, `db_test.py` 11/11; production snapshot diff = the new `ri-dev-storage-api` container only.
@@ -76,9 +87,20 @@
 
 ## Next
 
-**Operator review of RI-3b**, then **RI-3c: stable file identity** (`docs/ROADMAP.md`, scope extended by RI-3b: `ref` share grants beside `pinned_path`, Q-27). RI-3d (trash and uploads) stays separate.
+**Operator review of RI-3c**, then **RI-3d: centralized trash and uploads** (`docs/ROADMAP.md`; references gain the `trashed` state there). Application integration stays out of scope.
 
 ## Decisions waiting for the operator
+
+From RI-3c:
+- D-70: `pinned_path` retired, `identity-pinned` refused; the scoped discard procedure (dev: 0 grants);
+- D-71 / deviation 21: the reference model and states (no automatic `content_replaced`; owner re-confirmation instead);
+- D-72 / deviation 20: no `CAP_DAC_READ_SEARCH`; bounded in-space search (5 s / 20 000 directories / 500 000 entries);
+- D-73 / Q-32: identity on the handle's object part because the NAS export hands out parent-encoding handles; or ask for different export handles (not changed);
+- D-74 / deviation 23: recipients may create references beneath a folder share;
+- D-75 / deviation 24: `access_revoked` produced on reference routes (amends D-66);
+- D-78: controlled replacement through the API (design only);
+- Q-31: adversarial concurrent renames can take a reference out of use (fail closed); Q-33: spaces beyond the search bound;
+- Q-11: NAS reboot and firmware-update handle stability still untested.
 
 From RI-3b:
 - D-64: identity-pinned sharing as the development mechanism until RI-3c (refused in production); Q-27 migrate or drop those grants at RI-3c;

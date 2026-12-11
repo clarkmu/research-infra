@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RI-3b live acceptance: the storage API (container, Unix socket, dedicated MongoDB) against
+"""RI-3b live acceptance (share scenarios updated to RI-3c ref-bound grants): the storage API (container, Unix socket, dedicated MongoDB) against
 a disposable LOCAL root and a disposable directory on the real NAS, with security, failure,
 concurrency and performance checks.
 
@@ -344,7 +344,8 @@ def scenario_functional(f: Fixture):
     # Sharing
     r = f.share(ALICE, "shared", BOB)
     share = r.json()
-    f.check("share_created", r.status == 201 and share["identity_binding"] == "pinned_path" and share["kind"] == "folder")
+    f.check("share_created", r.status == 201 and share["identity_binding"] == "ref" and share["kind"] == "folder"
+            and share["ref_id"].startswith("f_"))
     f.check("share_duplicate_idempotent", f.share(ALICE, "shared", BOB).json()["share_id"] == share["share_id"])
     f.check("recipient_reads", f.get(BOB, A, "shared/inner/data.txt").body == b"shared bytes")
     f.check("recipient_lists_shared", [e["name"]["text"] for e in f.ls(BOB, A, "shared").json()["entries"]] == ["inner"])
@@ -365,10 +366,10 @@ def scenario_functional(f: Fixture):
     f.check("recipient_cannot_revoke", code_of(f.call(BOB, "DELETE", f"/v1/shares/{share['share_id']}")) == "access_denied")
     f.check("third_party_revoke_not_found", code_of(f.call(CAROL, "DELETE", f"/v1/shares/{share['share_id']}")) == "not_found")
 
-    # Rename of the shared folder: fail closed, never followed; renaming it back restores access.
+    # Rename of the shared folder (RI-3c): the grant follows the object; the old path is empty.
     f.op(ALICE, A, {"op": "rename", "path": fs_path("shared"), "target_path": fs_path("renamed")})
-    f.check("renamed_target_fail_closed", code_of(f.get(BOB, A, "shared/inner/data.txt")) == "not_found"
-            and code_of(f.get(BOB, A, "renamed/inner/data.txt")) == "not_found")
+    f.check("renamed_target_followed", code_of(f.get(BOB, A, "shared/inner/data.txt")) == "not_found"
+            and f.get(BOB, A, "renamed/inner/data.txt").body == b"shared bytes")
     f.op(ALICE, A, {"op": "rename", "path": fs_path("renamed"), "target_path": fs_path("shared")})
     f.check("renamed_back_same_object", f.get(BOB, A, "shared/inner/data.txt").status == 200)
 
@@ -404,14 +405,20 @@ def scenario_functional(f: Fixture):
             note="the copy authorized before revocation is not interrupted; no claim of immediate interruption")
     f.check("revocation_after_copy_next_request_denied", code_of(f.get(BOB, A, "shared/long.bin")) == "not_found")
 
-    # Replacement of the shared object: suspended; the replacement is never exposed.
+    # Native rename away + a new folder at the old path: the replacement is never exposed and
+    # the grant follows the original; once the original is gone the grant is suspended.
     share = f.share(ALICE, "shared", BOB).json()
     base = f.root / "users" / ALICE / "personal"
     os.rename(base / "shared", base / "shared-old")
     (base / "shared" / "inner").mkdir(mode=0o700, parents=True)
     (base / "shared" / "inner" / "data.txt").write_bytes(b"replacement")
     f.check("replaced_target_not_exposed", code_of(f.get(BOB, A, "shared/inner/data.txt")) == "not_found")
-    f.check("replaced_target_suspends_share", f.call(ALICE, "GET", f"/v1/shares/{share['share_id']}").json()["state"] == "suspended")
+    f.check("original_followed_natively", f.get(BOB, A, "shared-old/inner/data.txt").status == 200)
+    shutil.rmtree(base / "shared-old")
+    f.check("deleted_target_not_found", code_of(f.get(BOB, A, "shared-old/inner/data.txt")) == "not_found")
+    sh = f.call(ALICE, "GET", f"/v1/shares/{share['share_id']}").json()
+    f.check("deleted_target_suspends_share", sh["state"] == "suspended" and sh["suspended_reason"] == "target_missing",
+            state=sh["state"])
 
     # File share pinned to an inode; an editor-style replace suspends it.
     fs_ = f.share(ALICE, "private.txt", CAROL).json()

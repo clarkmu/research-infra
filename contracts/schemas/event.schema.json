@@ -11,9 +11,9 @@
       "enum": [
         "principal.disabled", "principal.enabled", "application_access.changed",
         "project.member_added", "project.member_removed", "project.role_changed", "project.archived", "project.unarchived",
-        "share.created", "share.revoked", "share.suspended",
+        "share.created", "share.revoked", "share.suspended", "share.resumed",
         "item.trashed", "item.restored", "item.purged",
-        "ref.identity_mismatch",
+        "ref.created", "ref.relocated", "ref.suspended", "ref.missing", "ref.reconfirmed",
         "artifact.published", "artifact.withdrawn",
         "mount.revocation_pending", "mount.revocation_overdue", "mount.verify_failed", "mount.fail_closed"
       ]

@@ -60,21 +60,15 @@ Validate them with `scripts/validate_contracts.py`, which runs offline and needs
 
 ## Reference resolution (identity semantics)
 
-From spike §9. These rules are proposed and are implemented in RI-3c.
+Implemented in RI-3c (`storage/research_storage/refs.py`, ARCHITECTURE §13). The spike §9 proposal relied on `open_by_handle_at`; RI-3c replaced it with a capability-free search (D-72).
 
-1. A reference stores `{space, last_path, identity (fsid, handle_type, handle, inode), snapshot, sha256?}`.
+1. A reference (`file-ref.schema.json`) stores `{ref_id, storage_id, space_id, kind, last_path, identity (fsid, handle_type, handle, inode), state, state_reason, version, transitions}`. Identity is compared on the handle's object part (D-73), never on a path, name, inode or hash alone.
 2. **Resolve:**
-   - open `last_path` with a no-follow walk and compare the handle;
-   - if it matches, return the object;
-   - if it does not, never return the object at the path. Open the handle instead (only the storage service holds `CAP_DAC_READ_SEARCH`):
-     - if it opens inside the same space: update `last_path` and record a `renamed` transition (this also repairs spike F7);
-     - if it opens outside the space: set state `moved_out` and deny;
-     - if it is `ESTALE`: go to rule 3, or set state `deleted` and deny.
-3. **Content-replacing saves** (temp file plus rename, `sed -i`, vim) produce a new handle at the same path. Record `content_replaced` only when both hold:
-   - the old handle is `ESTALE`;
-   - the new object is a regular file of the same kind at the same path in the same space.
-
-   Never do it when the old handle still opens elsewhere (the spike F8 pattern).
-4. **File shares** are bound to `bound_identity`. A path match with a different identity is **deny**, and the share is `suspended` with `target_identity_mismatch` until the owner re-confirms. Folder shares are path-scoped by design.
+   - open `last_path` with a no-follow walk and compare the handle on that descriptor; equal: verified;
+   - otherwise never return the object at the path. Search the reference's space (and only it) for the identity: found: update `last_path` (`relocated`; this also repairs spike F7);
+   - not found (confirmed by a second pass): if an object of the same kind is at `last_path`, state `suspended` (`identity_mismatch`), else `missing` (`not_found`); a move to another space through the API is `missing` (`moved_out`);
+   - search incomplete: change nothing, deny with `reference_unverifiable` (retryable).
+3. **Content-replacing saves** (temp file plus rename, `sed -i`, vim) produce a new identity at the same path: the reference is `suspended`, never silently re-bound. Only the owner's re-confirmation (`POST /v1/refs/{id}/reconfirm` with the new object's `expected_identity`) binds it to the new object, and may resume the grants the loss suspended. Never across a move-out (spike F8).
+4. **Grants** (`share-grant.schema.json`, `identity_binding: ref`) are bound to a reference: scope = its last verified location, pin = its identity; a reference that is not `active` grants nothing, and its grants become `suspended` (`target_identity_mismatch` or `target_missing`). Folder grants cover what is beneath the folder.
 5. **Torn reads.** A hash or copy is valid only if the stat snapshot before and after are equal. Otherwise retry, then report `concurrent_change` (spike C4).
-6. A periodic scan only *marks* state. Deny-on-mismatch at use time is the enforcement.
+6. Non-active states are sticky. `ri-storage authz reconcile --verify-refs` only *marks*; deny-on-mismatch at use time is the enforcement.

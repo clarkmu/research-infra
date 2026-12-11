@@ -62,7 +62,7 @@ from .errors import StorageError
 STORAGE_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = STORAGE_DIR.parent
 COMPOSE = STORAGE_DIR / "compose.yaml"
-API_IMAGE = "ri-storage-api:0.2.0"
+API_IMAGE = "ri-storage-api:0.3.0"
 EXIT_OK, EXIT_ERROR, EXIT_CONFIG, EXIT_UNAVAILABLE, EXIT_REFUSED = 0, 1, 2, 3, 4
 
 
@@ -180,7 +180,8 @@ class Db:
         unknown = sorted(set(mongo) - allowed)
         api = cfg.env_extra(env, "RI_STORAGE_API_")
         api_allowed = {"RI_STORAGE_API_IMAGE", "RI_STORAGE_API_MEM_LIMIT", "RI_STORAGE_API_CPUS",
-                       "RI_STORAGE_API_STATUS_MAX_AGE", "RI_STORAGE_API_SHARING", "RI_STORAGE_API_BIND"}
+                       "RI_STORAGE_API_STATUS_MAX_AGE", "RI_STORAGE_API_SHARING", "RI_STORAGE_API_BIND",
+                       "RI_STORAGE_API_REF_SEARCH_SECONDS"}
         if environment == "acceptance":  # test-only knobs (the server refuses them elsewhere too)
             api_allowed |= {"RI_STORAGE_API_SOCKET_MODE", "RI_STORAGE_API_TEST_FAULTS", "RI_STORAGE_API_DATABASE"}
         unknown += sorted(set(api) - api_allowed)
@@ -549,8 +550,17 @@ def cmd_principal(args, config, env) -> int:
 
 def cmd_authz(args, config, env) -> int:
     db = Db(config, env)
-    r = subprocess.run(["docker", "exec", db.api_container, "python", "-m", "research_storage.reconcile"],
+    extra = []
+    if args.action == "discard-pinned-shares":
+        if args.confirm_environment != config["environment"]:
+            return fail(EXIT_REFUSED, error="confirm_environment", detail="name this environment explicitly")
+        extra = ["--discard-pinned-shares", "--confirm-environment", args.confirm_environment]
+    if args.verify_refs:
+        extra += ["--verify-refs", "--limit", str(args.limit)]
+    r = subprocess.run(["docker", "exec", db.api_container, "python", "-m", "research_storage.reconcile", *extra],
                        text=True, capture_output=True)
+    if r.returncode not in (0, 1):
+        sys.stderr.write(r.stderr[-2000:])
     sys.stdout.write(r.stdout)
     return r.returncode
 
@@ -621,7 +631,10 @@ def main(argv=None) -> int:
     q.set_defaults(fn=cmd_principal)
     principal_sub.add_parser("list").set_defaults(fn=cmd_principal, pid=None)
     p = sub.add_parser("authz")
-    p.add_argument("action", choices=["reconcile"])
+    p.add_argument("action", choices=["reconcile", "discard-pinned-shares"])
+    p.add_argument("--verify-refs", action="store_true", help="reconcile: resolve every active reference")
+    p.add_argument("--limit", type=int, default=10000)
+    p.add_argument("--confirm-environment", help="discard-pinned-shares: the environment name (dev or acceptance)")
     p.set_defaults(fn=cmd_authz)
     args = parser.parse_args(argv)
     if args.command == "new-storage-id":

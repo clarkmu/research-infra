@@ -197,6 +197,13 @@ class StorageEngine:
         return self._op(self.ops.copy, self._space(space), path, self._space(target_space), target_directory,
                         name, expect, timeout=self.service.settings.long_timeout)
 
+    def resolve_ref(self, space, path, pin: fs.Pin, inode: int, kind: str, *, seconds: float = 5.0,
+                    max_directories: int = 20000, max_entries: int = 500000) -> dict:
+        """Observe where a reference's object is now (RI-3c; ``Ops.resolve_ref``)."""
+        return self._op(self.ops.resolve_ref, self._space(space), path, pin, inode, kind, seconds=seconds,
+                        max_directories=max_directories, max_entries=max_entries,
+                        timeout=max(self.service.settings.operation_timeout, seconds + 10.0))
+
     def sweep_staging(self, older_than_seconds: float = 86400.0) -> dict:
         return self._op(self.ops.sweep_staging, older_than_seconds, timeout=self.service.settings.long_timeout)
 

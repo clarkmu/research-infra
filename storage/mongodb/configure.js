@@ -14,7 +14,9 @@
 // with its $jsonSchema validator (validationLevel strict, validationAction error) or has the
 // validator replaced (collMod), and its indexes are created; deployment.schema_version is set.
 // A schema_version lower than the deployment's is refused (exit 4: no downgrade). Only the
-// collections listed there exist (no file inventory, ever: D-03).
+// collections listed there exist (no file inventory, ever: D-03). RI-3c (schema 3) adds
+// file_refs (stable references: one document per referenced object, never an inventory) and
+// retires the RI-3b index listed in shares.drop_indexes.
 const fs = require('fs');
 const read = (name) => fs.readFileSync('/run/secrets/' + name, 'utf8').trim();
 const storageId = process.env.RI_STORAGE_ID;
@@ -64,6 +66,14 @@ for (const [name, def] of Object.entries(spec.collections)) {
   } else {
     sdb.createCollection(name, options);
     applied[name] = 'created';
+  }
+  // RI-3c: indexes a release retires (for example the RI-3b one active pinned grant per path).
+  const present = sdb.getCollection(name).getIndexes().map((i) => i.name);
+  for (const retired of (def.drop_indexes || [])) {
+    if (present.includes(retired)) {
+      sdb.getCollection(name).dropIndex(retired);
+      applied[name + ':' + retired] = 'index_dropped';
+    }
   }
   for (const index of def.indexes) {
     const opts = {name: index.name};

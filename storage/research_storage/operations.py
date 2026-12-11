@@ -459,6 +459,66 @@ class Ops:
         stats["bytes"] += before.st_size
         stats["method"].add(method)
 
+    # ------------------------------------------------------------ references --
+    def resolve_ref(self, a: fs.Anchor, space: layout.Space, path: object, pin: fs.Pin, inode: int, kind: str, *,
+                    max_directories: int = 20000, max_entries: int = 500000, seconds: float = 5.0) -> dict:
+        """Where is the object ``pin`` (a reference's bound identity) inside ``space`` now?
+
+        Returns ``{"status": ..., "path": bytes | None, "occupant": dict | None, ...}``:
+
+        * ``verified``: the object is still at ``path`` (handle compared on the descriptor);
+        * ``relocated``: it is elsewhere in the space (renamed or moved, natively or by an
+          earlier interrupted operation); ``path`` is where it is now;
+        * ``replaced``: it is nowhere in the space and a different object of the same kind
+          now occupies ``path`` (an editor save, delete and recreate);
+        * ``missing``: it is nowhere in the space (deleted, or moved out of it);
+        * ``unsupported``: it was found but is no longer a supported object of its kind
+          (for example it gained a second hard link): never served;
+        * ``unverifiable``: the search did not complete (budget, unreadable directory, a
+          concurrent change). Nothing may be concluded; callers fail closed.
+
+        Pure observation: nothing is changed. ``occupant`` describes what is at ``path`` when
+        it is not the object (kind and physical identity, for the owner's re-confirmation)."""
+        import time as _time
+        parts = split(path)
+        with self._base(a, space) as base:
+            occupant = None
+            try:
+                node = fs.walk(a, parts, start=base) if parts else None
+            except fs.FsError as exc:
+                if exc.reason in ("inaccessible",):
+                    node = None
+                elif exc.reason in ("not_found", "not_directory", "symlink", "mount_crossing", "special_file",
+                                    "multiply_linked", "unsupported_type"):
+                    node = None
+                else:
+                    raise
+            if node is not None:
+                with node:
+                    try:
+                        here = fs.Pin.of(node.fd)
+                    except fs.FsError:
+                        here = None
+                    if here == pin:
+                        if node.kind != kind:
+                            return {"status": "unsupported", "path": fs.join(parts), "detail": node.info.detail}
+                        return {"status": "verified", "path": fs.join(parts), "info": metadata(parts[-1], node.info)}
+                    if node.kind in (fs.FILE, fs.DIRECTORY):
+                        occupant = {"kind": node.kind, "physical_identity": layout.physical_identity(a, node)}
+            located = fs.locate(a, base, pin, inode, parts, max_directories=max_directories, max_entries=max_entries,
+                                deadline=_time.monotonic() + seconds)
+            stats = {"directories": located.directories, "entries": located.entries}
+            if located.status == "found":
+                if located.info.kind != kind:
+                    return {"status": "unsupported", "path": fs.join(located.parts), **stats}
+                return {"status": "relocated", "path": fs.join(located.parts),
+                        "info": metadata(located.parts[-1], located.info), **stats}
+            if located.status == "incomplete":
+                return {"status": "unverifiable", "path": None, **stats}
+            if occupant is not None and occupant["kind"] == kind:
+                return {"status": "replaced", "path": fs.join(parts), "occupant": occupant, **stats}
+            return {"status": "missing", "path": None, "occupant": occupant, **stats}
+
     # ------------------------------------------------------------- staging --
     def sweep_staging(self, a: fs.Anchor, older_than_seconds: float) -> dict:
         """Remove operation directories left by an interrupted process (staging only)."""

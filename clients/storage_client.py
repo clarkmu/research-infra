@@ -1,4 +1,4 @@
-"""Storage API client over the Unix socket (single file, stdlib only; RI-3b).
+"""Storage API client over the Unix socket (single file, stdlib only; RI-3b, RI-3c).
 
 Developed and tested in research-infra; vendored into an application only in an approved
 integration phase (INT-3, INT-4). It holds no authorization logic: the storage service
@@ -13,8 +13,18 @@ Errors are the contract ``error`` body; ``StorageResponse.error`` exposes it. Ap
 * show "File not available. Access may have been revoked." for ``category ==
   'file_unavailable'`` and refresh the listing that showed the item;
 * retry only ``retryable`` errors, once or with a short bounded backoff, never in a loop;
-* never cache a decision: after any ``share.*`` or ``project.*`` event, or any
+* never cache a decision: after any ``share.*``, ``project.*`` or ``ref.*`` event, or any
   ``file_unavailable``, re-read the listing from the service.
+
+References (RI-3c; ARCHITECTURE §13.6). Store ``ref_id`` for anything durable (an
+attachment, a share), never a path; show ``last_path`` only as the latest response gives it.
+
+* ``reference_suspended`` (409): the item was replaced (an editor save). The owner may
+  confirm the new item: read its metadata, then ``reconfirm_ref(..., identity,
+  resume_shares=...)``; a recipient is told the owner must confirm it;
+* ``reference_missing`` / ``not_found`` (404): show the standard message and drop the item;
+* ``reference_unverifiable`` (503, retryable): retry once after a short delay;
+* ``access_revoked`` (403): the recipient's grant was revoked; remove the item from view.
 """
 from __future__ import annotations
 
@@ -124,3 +134,30 @@ class StorageClient:
                 yield data
         finally:
             connection.close()
+
+    # -- references (RI-3c) -------------------------------------------------------------------
+    def create_ref(self, principal: str, space_id: str, path: bytes | str, expected_identity: dict | None = None):
+        body = {"space_id": space_id, "path": fs_path(path)}
+        if expected_identity is not None:
+            body["expected_identity"] = expected_identity
+        return self.call("POST", "/v1/refs", principal=principal, json_body=body)
+
+    def resolve_ref(self, principal: str, ref_id: str):
+        return self.call("GET", f"/v1/refs/{ref_id}", principal=principal)
+
+    def read_ref(self, principal: str, ref_id: str, sub: bytes | str | None = None):
+        return self.call("GET", f"/v1/refs/{ref_id}/content", principal=principal,
+                         query={"path": encode_path(sub)} if sub else None)
+
+    def list_ref(self, principal: str, ref_id: str, sub: bytes | str | None = None):
+        return self.call("GET", f"/v1/refs/{ref_id}/entries", principal=principal,
+                         query={"path": encode_path(sub)} if sub else None)
+
+    def reconfirm_ref(self, principal: str, ref_id: str, expected_identity: dict, *, resume_shares: bool = False):
+        return self.call("POST", f"/v1/refs/{ref_id}/reconfirm", principal=principal,
+                         json_body={"expected_identity": expected_identity, "resume_shares": resume_shares})
+
+    def share_ref(self, principal: str, ref_id: str, recipient: str):
+        return self.call("POST", "/v1/shares", principal=principal,
+                         json_body={"ref_id": ref_id, "recipient_principal_id": recipient})
+

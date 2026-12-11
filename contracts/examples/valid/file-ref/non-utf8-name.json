@@ -1,6 +1,7 @@
 {
   "ref_id": "f_e7e7e7e7e7e7e7e7e7e7",
-  "space_id": "personal:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "storage_id": "5b0e6d1e-6f2a-4c1b-9a0e-2f1c3d4e5f60",
+  "space_id": "personal:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
   "kind": "file",
   "last_path": {
     "raw": "ZGF0YS_ocG90LmNzdg"
@@ -11,32 +12,33 @@
     "handle": "KCcmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
     "inode": 1048777
   },
-  "state": "stale",
+  "state": "active",
+  "version": 2,
   "created_at": "2026-12-09T12:00:00Z",
+  "created_by": {
+    "kind": "principal",
+    "principal_id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "application": "ri-dev-tools"
+  },
   "verified_at": "2026-12-09T12:00:00Z",
   "transitions": [
     {
       "at": "2026-12-09T12:00:00Z",
-      "kind": "renamed",
-      "from_identity": {
-        "fsid": "0:35",
-        "handle_type": 19,
-        "handle": "KCcmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
-        "inode": 1048777
-      },
-      "to_identity": {
-        "fsid": "0:35",
-        "handle_type": 19,
-        "handle": "KCcmJSQjIiEgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
-        "inode": 1048777
-      },
+      "kind": "created",
+      "via": "api"
+    },
+    {
+      "at": "2026-12-09T12:05:00Z",
+      "kind": "relocated",
+      "via": "resolution",
       "from_path": {
-        "raw": "YS5jc3Y",
-        "text": "a.csv"
+        "raw": "ZGF0YS9vbGQuY3N2",
+        "text": "data/old.csv"
       },
       "to_path": {
         "raw": "ZGF0YS_ocG90LmNzdg"
       }
     }
-  ]
+  ],
+  "changed_at": "2026-12-09T12:05:00Z"
 }

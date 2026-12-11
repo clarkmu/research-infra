@@ -80,3 +80,13 @@ Regressions on the real engine, offline (`tests/test_storage_engine.py`) and liv
 | SF-03 (service side) | Absolute and relative symlink escapes, intermediate symlinks, links to another principal's file and a 5 s race replacing a directory by a symlink to outside (44 546 swaps local, 4 814 NAS in the final run): every read returned the inside bytes or a refusal, never outside data. Container-side `nosymfollow` remains RI-5 | service side **implemented** |
 
 Not covered by RI-3a: SF-05 and SF-06 (stable identity, RI-3c), SF-11 (trash, RI-3d), SF-10 (RI-6), and the mount-related rows (RI-5).
+
+## RI-3c: implementation results (2026-12-10)
+
+Spike F1–F8 re-run through the storage API on a local ext4 root and a disposable NAS directory (`storage/scripts/ref_acceptance.py`; offline `tests/test_storage_refs.py`; handle probes `storage/scripts/handle_probe.py`; evidence `~/code/agent-reports/research-infra/RI-3c-evidence/`).
+
+| ID | RI-3c result | New status |
+|---|---|---|
+| SF-05 | F1 PASS (reference and single-file share resolve the original). **F2 now denies** (the owner's reference follows the renamed original, never the new file at the old path). **F3 now denies** (the single-file share never transfers; the recipient reads the original at its new name). F4 PASS without a capability (the renamed object is found by an in-space search and the handle's object part, D-72, D-73). F5 PASS (deletion: `reference_missing` for the owner, `not_found` for recipients). F7 **repaired** (an item moved within a shared folder is followed through the recipient's reference). **F8 now denies** (moved out of the folder and replaced: the recipient's reference returns `not_found` and never the new file). I4 re-run: research containers `EPERM`; the capability would reach outside bind mounts (ARCHITECTURE §13.4) | **implemented** |
+| SF-06 | F6 re-measured on both filesystems: in-place writes, truncate and append keep identity; editor saves and delete-and-recreate change it. A replaced file suspends its reference and grants (`409 reference_suspended`); the owner re-confirms (and may resume the grants). No automatic `content_replaced` transition: an external replacement is never trusted without the owner. Controlled replacement through the API is designed (D-78) | **implemented** (re-confirmation); controlled replacement proposed |
+| New | The production NAS's file handles encode the parent directory (connectable btrfs handles, file id type `0x4e`): raw handles change on a cross-directory move; identity is compared on the handle's object part (D-73) | **implemented** |

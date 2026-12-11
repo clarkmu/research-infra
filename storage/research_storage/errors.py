@@ -74,6 +74,15 @@ CODES: dict[str, tuple[str, str | None, int | None]] = {
     "last_owner": ("conflict", "A project needs at least one owner.", None),
     "invalid_request": ("invalid_path", "The request is not valid.", None),
     "payload_too_large": ("operation_failed", "The upload is larger than allowed.", 413),
+    # RI-3c: stable references. Shown only to callers already authorized for the reference
+    # (never to anyone who could learn from it that an object exists).
+    "reference_missing": ("file_unavailable",
+                          "File not available. It was moved out of its location or deleted.", None),
+    "reference_suspended": ("identity_mismatch",
+                            "This item was replaced after it was referenced or shared. Its owner must confirm "
+                            "the new item before it can be used again.", None),
+    "reference_unverifiable": ("storage_unavailable",
+                               "The item's location cannot be verified right now. Try again shortly.", None),
 }
 
 # Errors that indicate the storage itself (not the requested object) failed. From Spark

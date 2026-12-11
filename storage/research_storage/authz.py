@@ -23,9 +23,18 @@ visible only to some applications, is one more source here and one more space ki
 * *project*: the acting principal's membership in ``project:<id>`` (owner or member; both
   read-write; read-only while archived; owners administer membership and archive);
 * *share*: an active share of an object in another principal's Personal, read-only,
-  limited to the shared object (a file) or the subtree beneath it (a folder), and **pinned
-  to the object's physical identity** (``engine_target``). A share whose owner is not
-  active grants nothing.
+  limited to the shared object (a file) or the subtree beneath it (a folder). Since RI-3c a
+  share is bound to a **stable reference** (``identity_binding: ref``): its scope is the
+  reference's last *verified* location and its pin the reference's physical identity
+  (``engine_target`` checks it on the operation's descriptor). A share grants nothing while
+  its reference is not ``active`` (object replaced, missing or moved out of the space), when
+  the reference belongs to another storage deployment, or when the share's owner is not
+  active. RI-3b ``pinned_path`` grants grant nothing any more (D-70): they were a
+  development mechanism and are discarded by an explicit operator procedure.
+
+References never add a decision point: the reference layer (``refs``) only keeps the
+recorded location of an object correct (or marks the reference unusable); every operation
+through a reference is decided here, on the reference's current location.
 
 **Disclosure.** Without any grant on the space and path the answer is ``not_found``, the
 same as for an absent item. With a read grant, a mutation is ``read_only_space`` and an
@@ -86,12 +95,13 @@ class Grant:
     scope_kind: str = "space"       # space | folder | file
     share: dict | None = None
     project: dict | None = None
+    ref: dict | None = None         # share grants: the reference the share is bound to
 
     @property
     def pin(self) -> fs.Pin | None:
-        if self.share is None:
+        if self.share is None or self.ref is None:
             return None
-        return layout.pin_of(self.share["target"]["identity"])
+        return layout.pin_of(self.ref["identity"])
 
 
 @dataclass(frozen=True)
@@ -114,8 +124,8 @@ def parse_space(space_id: str) -> layout.Space:
         raise StorageError("invalid_request", "space_id") from None
 
 
-def share_parts(share: dict) -> tuple[bytes, ...]:
-    return fs.split_path(unb64(share["target"]["path"]["raw"]))
+def ref_parts(ref: dict) -> tuple[bytes, ...]:
+    return fs.split_path(unb64(ref["last_path"]["raw"]))
 
 
 class Policy:
@@ -180,24 +190,35 @@ class Policy:
             yield Grant("project_" + member["role"], level, space, record, project=project)
             return
         if space.kind == "personal":
-            shares = [s for s in self.repo.active_shares_to(pid, space.space_id)]
+            shares = [s for s in self.repo.active_shares_to(pid, space.space_id)
+                      if s.get("identity_binding") == "ref" and s.get("ref_id")]
+            if not shares:
+                return
+            refs = self.repo.get_refs([s["ref_id"] for s in shares])
             matching = []
             for share in shares:
-                target = share_parts(share)
-                if share["kind"] == "file" and parts == target:
-                    matching.append((share, target, "file"))
-                elif share["kind"] == "folder" and parts[:len(target)] == target:
-                    matching.append((share, target, "folder"))
+                ref = refs.get(share["ref_id"])
+                if (ref is None or ref["state"] != "active" or ref["space_id"] != space.space_id
+                        or ref.get("storage_id") != self.storage_id):
+                    continue  # an unusable reference grants nothing, whatever the share says
+                target = ref_parts(ref)
+                if not target:
+                    continue
+                if ref["kind"] == "file" and share["kind"] == "file" and parts == target:
+                    matching.append((share, ref, target, "file"))
+                elif ref["kind"] == "directory" and share["kind"] == "folder" and parts[:len(target)] == target:
+                    matching.append((share, ref, target, "folder"))
             if not matching or not self.statuses.is_active(space.owner):
                 return  # a disabled share owner suspends what they shared
             record = self._record(space)
             if record is None:
                 return
-            for share, target, kind in matching:
-                yield Grant("share", "read", space, record, scope=target, scope_kind=kind, share=share)
+            for share, ref, target, kind in matching:
+                yield Grant("share", "read", space, record, scope=target, scope_kind=kind, share=share, ref=ref)
 
 
-def engine_target(grant: Grant, parts: tuple[bytes, ...], *, action: str) -> tuple[layout.Space, bytes, fs.Pin | None]:
+def engine_target(grant: Grant, parts: tuple[bytes, ...], *, action: str,
+                  anchor: tuple[tuple[bytes, ...], fs.Pin] | None = None) -> tuple[layout.Space, bytes, fs.Pin | None]:
     """The narrowed engine call for an allowed decision: (space, relative path, pin).
 
     Owner and project grants address the whole space, bound to the recorded space
@@ -211,15 +232,34 @@ def engine_target(grant: Grant, parts: tuple[bytes, ...], *, action: str) -> tup
       operation continues from.
 
     A replaced object therefore fails (``identity_mismatch``) inside the operation; a
-    renamed or moved one is simply absent at the path (``not_found``). Neither ever
-    exposes another object (RI-3c adds rename-following references)."""
+    renamed or moved one is simply absent at the recorded location (``not_found``); the
+    reference layer then re-resolves it. Neither ever exposes another object.
+
+    ``anchor`` (RI-3c, operations addressed through a reference by an owner or a project
+    member): the referenced object's location and pin, applied the same way, so an
+    operation through a reference never reaches anything but the referenced object (or
+    what is beneath a referenced directory)."""
     binding = layout.pin_of(grant.record["physical"]["identity"])
     base = layout.Space(grant.space.kind, grant.space.owner, binding=binding)
-    if grant.basis != "share":
+    if grant.basis == "share" and not (anchor is not None and grant.scope_kind == "folder"
+                                       and anchor[0][:len(grant.scope)] == grant.scope and anchor[0] != grant.scope):
+        scope, pin, scope_kind = grant.scope, grant.pin, grant.scope_kind
+        if pin is None:
+            raise StorageError("not_found", "share_without_reference")
+    elif anchor is not None:
+        # an owner's or member's reference, or a recipient's reference to an item beneath a
+        # folder share (never wider than the share: the decision above matched parts in it)
+        scope, pin = anchor
+        scope_kind = "folder" if parts[:len(scope)] == scope and (len(parts) > len(scope) or action == "list") \
+            else "file"
+        if parts[:len(scope)] != scope or not scope:
+            raise StorageError("not_found", "outside_reference")
+    else:
         return base, fs.join(parts), None
-    scope = grant.scope
-    if grant.scope_kind == "file" or (parts == scope and action != "list"):
+    if scope_kind == "file" or (parts == scope and action != "list"):
+        if parts != scope:
+            raise StorageError("not_found", "outside_reference")
         parent = layout.Space(base.kind, base.owner, binding=binding, scope=scope[:-1])
-        return parent, scope[-1], grant.pin
-    view = layout.Space(base.kind, base.owner, binding=binding, scope=scope, scope_pin=grant.pin)
+        return parent, scope[-1], pin
+    view = layout.Space(base.kind, base.owner, binding=binding, scope=scope, scope_pin=pin)
     return view, fs.join(parts[len(scope):]), None

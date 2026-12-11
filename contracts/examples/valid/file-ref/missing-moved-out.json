@@ -1,0 +1,39 @@
+{
+  "ref_id": "f_e9e9e9e9e9e9e9e9e9e9",
+  "storage_id": "5b0e6d1e-6f2a-4c1b-9a0e-2f1c3d4e5f60",
+  "space_id": "personal:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "kind": "directory",
+  "last_path": {
+    "raw": "ZGF0YQ",
+    "text": "data"
+  },
+  "identity": {
+    "fsid": "0:35",
+    "handle_type": 19,
+    "handle": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKA",
+    "inode": 1048601
+  },
+  "state": "missing",
+  "version": 2,
+  "created_at": "2026-12-09T12:00:00Z",
+  "created_by": {
+    "kind": "principal",
+    "principal_id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "application": "ri-dev-tools"
+  },
+  "verified_at": "2026-12-09T12:00:00Z",
+  "transitions": [
+    {
+      "at": "2026-12-09T12:00:00Z",
+      "kind": "created",
+      "via": "api"
+    },
+    {
+      "at": "2026-12-09T12:10:00Z",
+      "kind": "missing",
+      "via": "api"
+    }
+  ],
+  "state_reason": "moved_out",
+  "changed_at": "2026-12-09T12:10:00Z"
+}

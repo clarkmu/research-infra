@@ -34,7 +34,8 @@ from .metadata import (DATABASE, REFUSED_DATABASES, SCHEMA_VERSION, USER, Config
                        check_target, iso, now, parse_iso, read_password)
 
 COLLECTIONS_FILE = Path(__file__).resolve().parents[1] / "mongodb" / "collections.json"
-PENDING_COLLECTIONS = ("projects", "shares")
+PENDING_COLLECTIONS = ("projects", "shares", "file_refs")
+TRANSITIONS_KEPT = 20
 
 
 def _unavailable(exc: BaseException) -> StorageError:
@@ -76,10 +77,15 @@ class MongoRepository:
         self.spaces = db.get_collection("spaces", write_concern=wc)
         self.projects = db.get_collection("projects", write_concern=wc)
         self.shares = db.get_collection("shares", write_concern=wc)
+        self.file_refs = db.get_collection("file_refs", write_concern=wc)
         self.status = db.get_collection("principal_status", write_concern=wc)
         self.outbox = db.get_collection("outbox", write_concern=wc)
         self._seq_lock = threading.Lock()
         self._seq = None
+        # (event document, seq) whose insert had an unknown outcome (RI-3c outbox fix): no
+        # higher sequence number is assigned until that exact insert is known to have
+        # committed or failed, so a late commit can never land behind a consumer's cursor.
+        self._inflight = None
 
     def collection(self, name: str):
         if name not in PENDING_COLLECTIONS:
@@ -115,6 +121,9 @@ class MongoRepository:
             for index in definition["indexes"]:
                 if index["name"] not in names:
                     problems.append(f"{name}: index {index['name']} missing")
+            for retired in definition.get("drop_indexes", []):
+                if retired in names:
+                    problems.append(f"{name}: retired index {retired} still present")
         return problems
 
     # -- spaces --------------------------------------------------------------------------------
@@ -164,17 +173,84 @@ class MongoRepository:
 
     @_guard
     def insert_share(self, doc):
+        """RI-3c: one active ``ref`` grant per (reference, recipient) (unique partial index)."""
         try:
             self.shares.insert_one(doc)
             return doc, True
         except DuplicateKeyError:
-            existing = self.shares.find_one({"target.space_id": doc["target"]["space_id"],
-                                             "target.path.raw": doc["target"]["path"]["raw"],
+            existing = self.shares.find_one({"ref_id": doc.get("ref_id"), "identity_binding": "ref",
                                              "recipient_principal_id": doc["recipient_principal_id"],
                                              "state": "active"})
             if existing is None:
                 raise StorageError("concurrent_change", "share changed concurrently") from None
             return existing, False
+
+    @_guard
+    def shares_for_ref(self, ref_id, states=("active", "suspended")):
+        return list(self.shares.find({"ref_id": ref_id, "state": {"$in": list(states)}}).sort("created_at", 1))
+
+    @_guard
+    def legacy_pinned_shares(self):
+        return list(self.shares.find({"identity_binding": "pinned_path", "state": {"$in": ["active", "suspended"]}}))
+
+    # -- references (RI-3c) -----------------------------------------------------------------------
+    @_guard
+    def get_ref(self, ref_id):
+        return self.file_refs.find_one({"_id": ref_id})
+
+    @_guard
+    def get_refs(self, ref_ids):
+        ids = sorted(set(ref_ids))
+        return {d["_id"]: d for d in self.file_refs.find({"_id": {"$in": ids}})} if ids else {}
+
+    @_guard
+    def insert_ref(self, doc):
+        """Insert a new active reference. If the object already has an active reference in
+        this space (unique partial index), return (existing, False); an id collision is
+        (None, False) and the caller draws a new id."""
+        try:
+            self.file_refs.insert_one(doc)
+            return doc, True
+        except DuplicateKeyError as exc:
+            existing = self.file_refs.find_one({"space_id": doc["space_id"], "state": "active",
+                                                "object_key": doc["object_key"]})
+            if existing is not None:
+                return existing, False
+            if "_id" in str(exc.details or {}):
+                return None, False
+            raise StorageError("concurrent_change", "reference changed concurrently") from None
+
+    @_guard
+    def cas_ref(self, ref_id, expected_version, set_fields, events, transition=None, unset=()):
+        """Atomically, if ``version`` still equals ``expected_version``: apply the change,
+        increment ``version``, append events and the transition (the last 20 are kept).
+        Returns the new document, or None when the reference changed meanwhile."""
+        update = {"$inc": {"version": 1}, "$push": {"pending_events": {"$each": list(events)}}}
+        if set_fields:
+            update["$set"] = dict(set_fields)
+        if unset:
+            update["$unset"] = {k: "" for k in unset}
+        if transition is not None:
+            update["$push"]["transitions"] = {"$each": [transition], "$slice": -TRANSITIONS_KEPT}
+        try:
+            return self.file_refs.find_one_and_update({"_id": ref_id, "version": expected_version}, update,
+                                                      return_document=ReturnDocument.AFTER)
+        except DuplicateKeyError:
+            raise StorageError("already_exists", "the object already has an active reference") from None
+
+    @_guard
+    def refs_at_or_below(self, space_id, location_key):
+        """References whose recorded location is ``location_key`` or beneath it (hex keys are
+        prefix-preserving; ``2f`` is '/')."""
+        return list(self.file_refs.find({"space_id": space_id, "location_key": {
+            "$regex": "^" + location_key + "($|2f)"}}))
+
+    @_guard
+    def refs_page(self, after_id, limit, states=("active",)):
+        query = {"state": {"$in": list(states)}}
+        if after_id:
+            query["_id"] = {"$gt": after_id}
+        return list(self.file_refs.find(query).sort("_id", 1).limit(limit))
 
     @_guard
     def active_shares_to(self, recipient, space_id):
@@ -230,21 +306,56 @@ class MongoRepository:
         self._seq += 1
         return self._seq
 
+    def _insert_numbered(self, event, seq) -> str:
+        """Insert one outbox row. ``recorded``; ``duplicate_event`` (that event id is already
+        recorded, under this or another number); ``seq_taken`` (another event holds the
+        number). Any other failure leaves the outcome unknown: the row is remembered as in
+        flight and the error propagates."""
+        try:
+            self.outbox.insert_one({"_id": event["event_id"], "seq": seq, "event": event, "recorded_at": iso()})
+            return "recorded"
+        except DuplicateKeyError:
+            row = self.outbox.find_one({"_id": event["event_id"]}, {"seq": 1})
+            return "duplicate_event" if row is not None else "seq_taken"
+        except BaseException:
+            self._inflight = (event, seq)
+            raise
+
+    def _settle_inflight(self) -> None:
+        """Before any new number: retry the in-flight insert with the SAME number until its
+        outcome is known. If the earlier attempt committed (even late), the retry sees
+        that event id; if another writer took the number, the earlier attempt can no
+        longer commit (unique index) and the number is simply skipped."""
+        if self._inflight is None:
+            return
+        event, seq = self._inflight
+        result = self._insert_numbered(event, seq)
+        self._inflight = None
+        if result != "recorded":
+            self._seq = None  # resynchronize from the collection
+        else:
+            self._seq = max(self._seq or 0, seq)
+
     @_guard
     def append_event(self, event):
+        """Record ``event`` with the next sequence number. Sequence numbers are assigned
+        under one lock per process and become visible in order: a number is only ever
+        assigned once every lower number this process assigned is known to be committed
+        or abandoned (``_settle_inflight``), and two processes cannot hold the same number
+        (unique index). So a consumer that has seen ``seq`` = N can never later miss a row
+        with a number below N (RI-3c review of the RI-3b relay)."""
         with self._seq_lock:
+            self._settle_inflight()
             if self.outbox.find_one({"_id": event["event_id"]}, {"_id": 1}) is not None:
                 return False
             for _ in range(5):
                 seq = self._next_seq()
-                try:
-                    self.outbox.insert_one({"_id": event["event_id"], "seq": seq, "event": event, "recorded_at": iso()})
+                result = self._insert_numbered(event, seq)
+                if result == "recorded":
                     return True
-                except DuplicateKeyError as exc:
-                    if "seq" in str(exc.details or {}).lower() and self.outbox.find_one({"_id": event["event_id"]}) is None:
-                        self._seq = None  # another writer took this number: resynchronize
-                        continue
+                if result == "duplicate_event":
                     return False
+                self._seq = None  # another writer took this number: resynchronize
             raise StorageError("operation_failed", "outbox_sequence")
 
     @_guard

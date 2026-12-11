@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: research-storage internal API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Internal API of the research storage service. Operations without x-milestone are
-    IMPLEMENTED (RI-3b, storage/research_storage/httpapi.py); operations marked
+    IMPLEMENTED (RI-3b, RI-3c; storage/research_storage/httpapi.py); operations marked
     x-milestone are PROPOSED for that milestone and not served yet (404).
 
     **Transport.** HTTP/1.1 on a Unix socket only (no TCP listener): development path
@@ -35,6 +35,20 @@ info:
     read_only_space. Unknown fields, query parameters or malformed values are 400
     invalid_request. Storage or metadata unavailability is 503 and retryable by the
     caller with backoff; the service itself never retries indefinitely.
+
+    **References (RI-3c).** A reference (file-ref.schema.json) names one file or folder by
+    a durable id that survives renames and moves inside its space. Routes under /v1/refs
+    first establish from metadata alone whether the principal has any basis for the
+    reference (owner or project member of its space, or an active share bound to it):
+    otherwise 404 not_found (or 403 access_revoked for a recipient whose only grant to it
+    was revoked; 409 reference_suspended for a recipient whose grant was suspended because
+    the item was replaced). Then the reference is resolved against the filesystem and the
+    operation is authorized on its current location like any path-addressed request. For
+    callers with a basis in the space, an unusable reference is 404 reference_missing
+    (deleted or moved out; message "File not available. It was moved out of its location or
+    deleted.") or 409 reference_suspended (replaced; the owner may re-confirm). A location
+    that cannot be verified in time is 503 reference_unverifiable (retryable; nothing is
+    recorded). Recipients never learn more than "not available" about a missing item.
 
     Every response carries X-Request-Id (a caller-supplied X-Request-Id of 8–64
     [A-Za-z0-9._-] characters is echoed, otherwise generated), Cache-Control: no-store and
@@ -301,20 +315,28 @@ paths:
         - {$ref: '#/components/parameters/Principal'}
         - {name: role, in: query, required: false, schema: {enum: [owner, recipient]}}
       responses:
-        '200': {description: Shares, content: {application/json: {schema: {type: object, required: [shares], properties: {shares: {type: array, items: {$ref: '../schemas/share-grant.schema.json'}}}}}}}
+        '200':
+          description: |
+            Shares, and the current state of each share's reference (refs, keyed by ref_id). For
+            role=recipient the references are re-verified first (bounded), so a renamed shared
+            item is listed at its current location; grants whose reference became unusable are
+            omitted (refresh the list on file_unavailable).
+          content: {application/json: {schema: {type: object, required: [shares, refs], properties: {shares: {type: array, items: {$ref: '../schemas/share-grant.schema.json'}}, refs: {type: object, additionalProperties: {$ref: '../schemas/file-ref.schema.json'}}}}}}
         default: {$ref: '#/components/responses/Error'}
     post:
       tags: [shares]
       operationId: createShare
       summary: Grant one principal read-only access to a file or folder in the acting principal's Personal space
       description: |
-        RI-3b creates identity-pinned grants (identity_binding pinned_path): bound to the
-        path AND the object's kernel handle when shared. A renamed or moved object becomes
-        unavailable to the recipient (never followed); a replaced object suspends the grant.
-        Enabled only where RI_STORAGE_API_SHARING=identity-pinned (development and
-        acceptance; refused in production until RI-3c's stable references, which will add
-        a ref_id form of this request). An identical active grant is returned (200).
-        No public links, anonymous, email- or affiliation-based sharing exist.
+        Creates a grant bound to a stable reference (identity_binding ref): either an
+        existing reference (ref_id) or the item at space_id + path, whose reference is
+        created or reused. The grant follows the item through renames and moves inside the
+        Personal space; it grants nothing once the item is replaced, deleted or moved out
+        (suspended: target_identity_mismatch / target_missing; the owner may re-confirm the
+        reference and resume it). Enabled where RI_STORAGE_API_SHARING=ref (the default);
+        403 access_denied where it is disabled. An identical active grant to the same
+        recipient for the same reference is returned (200). No public links, anonymous,
+        email- or affiliation-based sharing exist.
       parameters: [{$ref: '#/components/parameters/Principal'}]
       requestBody:
         required: true
@@ -322,9 +344,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [space_id, path, recipient_principal_id]
+              required: [recipient_principal_id]
               additionalProperties: false
+              oneOf:
+                - {required: [ref_id], not: {anyOf: [{required: [space_id]}, {required: [path]}]}}
+                - {required: [space_id, path], not: {required: [ref_id]}}
               properties:
+                ref_id: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}
                 space_id: {type: string, pattern: '^personal:[0-9a-f]{32}$'}
                 path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}
                 recipient_principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}
@@ -373,35 +399,98 @@ paths:
     post:
       tags: [refs]
       operationId: createRef
-      x-milestone: RI-3c
-      summary: Create (or return) the stable reference for an object, capturing its physical identity
+      summary: Create (or return) the stable reference of a file or folder (owner or project member)
+      description: |
+        Needs a basis in the space itself (not a share): recipients use the reference of the
+        share. Idempotent per object: an object that already has an active reference in the
+        space gets it back (200; its location is updated if it was stale). expected_identity
+        (from metadata the caller read) fails with 409 identity_mismatch if the object at
+        path is no longer that one.
       parameters: [{$ref: '#/components/parameters/Principal'}]
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, required: [space_id, path], properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}}}}}
+        content: {application/json: {schema: {type: object, required: [space_id, path], additionalProperties: false, properties: {space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}}}}}
       responses:
-        '200': {description: Reference, content: {application/json: {schema: {$ref: '../schemas/file-ref.schema.json'}}}}
+        '201': {description: Created, content: {application/json: {schema: {$ref: '../schemas/file-ref.schema.json'}}}}
+        '200': {description: The object's existing reference, content: {application/json: {schema: {$ref: '../schemas/file-ref.schema.json'}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/refs/{ref_id}:
     get:
       tags: [refs]
       operationId: resolveRef
-      x-milestone: RI-3c
-      summary: Authorize and resolve a reference now (deny on identity mismatch)
-      parameters: [{$ref: '#/components/parameters/Principal'}, {name: ref_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}}]
+      summary: Authorize and resolve a reference now; returns the reference and the item's current metadata
+      description: Follows a rename or move inside the space (recorded, ref.relocated). Never returns another object found at the old location.
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/RefId'}]
       responses:
-        '200': {description: Resolved, content: {application/json: {schema: {$ref: '../schemas/file-ref.schema.json'}}}}
-        '409': {description: 'Reference is stale, moved_out or deleted; the owner must re-confirm', content: {application/json: {schema: {$ref: '../schemas/common.schema.json#/$defs/error'}}}}
+        '200':
+          description: Resolved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ref, access, item]
+                properties:
+                  ref: {$ref: '../schemas/file-ref.schema.json'}
+                  access: {enum: [read, write]}
+                  item: {type: object, description: As getMetadata}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/refs/{ref_id}/entries:
+    get:
+      tags: [refs]
+      operationId: listRefDirectory
+      summary: List a referenced folder, or a folder beneath it (path relative to the referenced folder)
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/RefId'}, {$ref: '#/components/parameters/PathOptional'}]
+      responses:
+        '200': {description: Entries (as listDirectory, plus ref_id; path is the current location in the space), content: {application/json: {schema: {type: object, required: [ref_id, space_id, path, entries]}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/refs/{ref_id}/metadata:
+    get:
+      tags: [refs]
+      operationId: getRefMetadata
+      summary: Metadata of the referenced item, or of an item beneath a referenced folder
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/RefId'}, {$ref: '#/components/parameters/PathOptional'}]
+      responses:
+        '200': {description: Item metadata (as getMetadata, plus ref_id), content: {application/json: {schema: {type: object, required: [ref_id, space_id, path, kind, access]}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/refs/{ref_id}/content:
     get:
       tags: [refs]
       operationId: readRefContent
-      x-milestone: RI-3c
-      summary: Stream authorized bytes, with identity and torn-read verification (used for sandbox staging)
-      parameters: [{$ref: '#/components/parameters/Principal'}, {name: ref_id, in: path, required: true, schema: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}}]
+      summary: Stream the referenced file (or a file beneath a referenced folder) from a descriptor pinned to its identity
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/RefId'}, {$ref: '#/components/parameters/PathOptional'}]
       responses:
         '200': {description: Bytes, content: {application/octet-stream: {schema: {type: string, contentMediaType: application/octet-stream}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/refs/{ref_id}/operations:
+    post:
+      tags: [refs]
+      operationId: refOperation
+      summary: Copy the referenced item (or an item beneath a referenced folder) to a location the principal may write
+      description: The copy is an independent object; it carries no share and no reference.
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/RefId'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [op, target_space_id, target_path], additionalProperties: false, properties: {op: {const: copy}, path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}, target_space_id: {$ref: '../schemas/common.schema.json#/$defs/space_id'}, target_path: {$ref: '../schemas/common.schema.json#/$defs/fs_path'}}}}}
+      responses:
+        '200': {description: Copied, content: {application/json: {schema: {type: object, required: [op, space_id, path]}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/refs/{ref_id}/reconfirm:
+    post:
+      tags: [refs]
+      operationId: reconfirmRef
+      summary: The owner binds a suspended or missing reference to the item now at its location
+      description: |
+        Owner of the Personal space, or project member with write access. expected_identity
+        is the physical identity of the item the owner confirms (from getMetadata); if the
+        item at the location is not that one, 409 identity_mismatch and nothing changes.
+        resume_shares re-activates the grants that were suspended because the reference was
+        lost (never revoked grants, never grants to recipients who are no longer eligible).
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/RefId'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [expected_identity], additionalProperties: false, properties: {expected_identity: {$ref: '../schemas/common.schema.json#/$defs/physical_identity'}, resume_shares: {type: boolean, default: false}}}}}
+      responses:
+        '200': {description: Re-confirmed, content: {application/json: {schema: {type: object, required: [ref, resumed_shares], properties: {ref: {$ref: '../schemas/file-ref.schema.json'}, resumed_shares: {type: array, items: {$ref: '../schemas/common.schema.json#/$defs/share_id'}}}}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/trash:
     post:
@@ -490,6 +579,11 @@ components:
       in: path
       required: true
       schema: {$ref: '../schemas/common.schema.json#/$defs/share_id'}
+    RefId:
+      name: ref_id
+      in: path
+      required: true
+      schema: {$ref: '../schemas/common.schema.json#/$defs/ref_id'}
     PathOptional:
       name: path
       in: query
@@ -504,5 +598,5 @@ components:
       schema: {$ref: '../schemas/common.schema.json#/$defs/base64url'}
   responses:
     Error:
-      description: Error (401 unauthenticated/credentials_expired; 400 invalid_request/invalid_path; 403 access_denied/read_only_space/principal_not_active; 404 not_found; 409 conflict; 413; 503 unavailable)
+      description: Error (401 unauthenticated/credentials_expired; 400 invalid_request/invalid_path; 403 access_denied/access_revoked/read_only_space/principal_not_active; 404 not_found/reference_missing; 409 conflict/identity_mismatch/reference_suspended; 413; 503 unavailable/reference_unverifiable)
       content: {application/json: {schema: {$ref: '../schemas/common.schema.json#/$defs/error'}}}

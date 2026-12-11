@@ -13,7 +13,12 @@ offline. A pending event older than the sweep interval is a *detectable* partial
 health reports the backlog (``outbox`` check).
 
 **Delivery and replay.** ``GET /v1/events?after=<cursor>`` returns events in sequence order
-(at least once; the cursor is the last ``seq`` seen). Consumers are idempotent on
+(at least once; the cursor is the last ``seq`` seen). Sequence numbers become visible in
+order: ``mongorepo.append_event`` never assigns a number while a lower number it assigned
+has an unknown outcome (a timed-out insert that might still commit), so a consumer that has
+seen N never misses a later-committed row below N (RI-3c fix). Relay order across
+aggregates is not commit order: an event left pending in one aggregate and relayed late gets
+a later number, and consumers still receive it after their cursor. Consumers are idempotent on
 ``event_id`` and treat an event only as a hint to re-read authority (a fresh decision or,
 from RI-4, a fresh mount plan). Replaying from any earlier cursor is always safe. Events
 are never the authority: a lost event delays nothing that a re-read would not correct.
@@ -29,7 +34,10 @@ from .metadata import iso, new_hex32
 log = logging.getLogger("research_storage.outbox")
 
 TYPES = frozenset({"project.member_added", "project.member_removed", "project.role_changed", "project.archived",
-                   "project.unarchived", "share.created", "share.revoked", "share.suspended"})
+                   "project.unarchived", "share.created", "share.revoked", "share.suspended",
+                   # RI-3c: references and the shares bound to them
+                   "share.resumed", "ref.created", "ref.relocated", "ref.suspended", "ref.missing",
+                   "ref.reconfirmed"})
 
 
 def new_event(event_type: str, *, actor: dict, principals, subject: dict, detail: dict | None = None) -> dict:

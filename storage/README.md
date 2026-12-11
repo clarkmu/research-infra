@@ -11,7 +11,7 @@
 - the structured error model (`errors.py`, `docs/ARCHITECTURE.md` §10);
 - the MongoDB instance `research_storage` (`compose.yaml`, `mongodb/`), holding only the deployment binding.
 
-**Owns later:** spaces, projects, membership and sharing grants with the single authorization point (RI-3b); stable references bound to physical identity (RI-3c); centralized trash and uploads (RI-3d); Generated Results provenance (RI-6); mount plans (RI-4); the event outbox; the principal-status mirror.
+**Owns (RI-3b, RI-3c):** spaces, projects, membership and sharing grants with the single authorization point; stable references bound to physical identity (`research_storage/refs.py`, ARCHITECTURE §13). **Owns later:** centralized trash and uploads (RI-3d); Generated Results provenance (RI-6); mount plans (RI-4); the event outbox; the principal-status mirror.
 
 **Does not own:** the directory hierarchy or file contents (the filesystem does); mounting; container lifecycle; authentication.
 
@@ -84,7 +84,7 @@ Advisories at start-up that are not changed (host settings, out of scope): `vm.s
 
 ## Storage API (RI-3b)
 
-The authorization service: `research_storage/{authz,principals,serviceauth,metadata,mongorepo,outbox,api,httpapi,server,healthcheck,reconcile}.py`. Design: `docs/ARCHITECTURE.md` §11. Contract: `contracts/openapi/storage-v1.openapi.yaml` 0.2.0.
+The authorization service: `research_storage/{authz,principals,serviceauth,metadata,mongorepo,outbox,api,httpapi,server,healthcheck,reconcile}.py`. Design: `docs/ARCHITECTURE.md` §11. Contract: `contracts/openapi/storage-v1.openapi.yaml` 0.3.0.
 
 | Module | Role |
 |---|---|
@@ -138,6 +138,9 @@ Code was copied and adapted. There is no runtime dependency on Spark Chat, and n
 - Live, explicit (never from `scripts/test.sh`):
   - `python3 -I storage/scripts/acceptance.py --conf ~/.config/research-infra/ri3a-storage-acceptance.conf --out <evidence dir>`: a disposable local root and a disposable directory `<NAS mount>/ri-acc-ri3a/<run>/` on the real NAS, a read-only bind in a disposable `ri-acc-ri3a-ro-*` container, performance and memory. It never unmounts anything and removes all it creates. Site values come only from the conf file (example `deploy/env/ri3a-storage-acceptance.conf.example`).
   - `python3 -I storage/scripts/api_acceptance.py --conf ~/.config/research-infra/ri3a-storage-acceptance.conf --out <evidence dir> [--fixtures local,nas]`: the API end to end on a disposable local root and a disposable NAS directory, each with its own MongoDB and API (`ri-acc-ri3b-<run>-<fixture>`). It covers delegation, the permission matrix, sharing pins, revocation, peer credentials from other uids (labelled probe containers), database reachability from research containers, outages, crash, interrupted relay, concurrency and performance, and removes everything it creates.
+  - `python3 -I storage/scripts/ref_acceptance.py --conf ~/.config/research-infra/ri3a-storage-acceptance.conf --out <evidence dir> [--fixtures local,nas]` (RI-3c): references end to end on a disposable local root and a disposable NAS directory (`ri-acc-ri3c-<run>-<fixture>`): lifecycle, ref-bound sharing, re-confirmation, spike F1–F8, concurrent replacement and rename stress, restart, `reconcile --verify-refs`, the pinned-share discard procedure, the outbox late-commit fix against MongoDB, latency.
+  - `python3 storage/scripts/handle_probe.py host|containers --fixture <dir> --label local|nas [--nas-mount <mount>]` (RI-3c): kernel handle stability (host, unprivileged) and the capability `open_by_handle_at` needs (disposable `ri-acc-ri3c-*` containers, synthetic `inside/` and `outside/` fixtures). Fixtures only under `/var/tmp/ri-acc-ri3c-*` or `<nas mount>/ri-acc-ri3c/`.
+  - `scripts/nas-remount-test/ri3c_remount_test.py` (operator, `sudo`): handle stability across an independent NFS mount and a remount, in a private mount namespace; see its docstring.
   - `python3 -I storage/scripts/db_test.py --env <acceptance env> --out <dir> [--destroy]`: start, health, authentication, refusal, least privilege, restart persistence, isolation, clean shutdown, cleanup. Acceptance environments only (`ri-acc-*`); it refuses dev.
 
 ## Limits (RI-3a)
@@ -147,9 +150,17 @@ Code was copied and adapted. There is no runtime dependency on Spark Chat, and n
 - The NFSv3 directory fallback (reserve then replace) leaves an empty directory under the target name if the process dies between `mkdir` and `rename`. It never loses or overwrites data.
 - `sweep-staging` removes only `staging/op-*` directories older than the threshold. Interrupted operations clean up immediately; on NFS a transient `.nfs*` entry is waited out for up to about 1.6 s, and anything still left is logged and left for the sweep. A cleanup failure never replaces the operation's own error.
 
+## Limits (RI-3c)
+
+- A moved object is found by a bounded search of its space (5 s, 20 000 directories, 500 000 entries). Beyond the bound the answer is `reference_unverifiable` (retryable), never a guess. A space far larger than the bound needs an index-assisted search (Q-33).
+- Concurrent renames of the referenced object itself while both search passes run can take a reference out of use although the object exists (fail closed; the owner resolves it, Q-31).
+- Identity is compared on the handle's object part for the standard layouts (D-73); an unknown handle layout is compared whole, so a file moved across directories on such a filesystem would look absent.
+- Controlled replacement through the API ("save a new version and keep the shares") is designed, not implemented (D-78); the owner re-confirms after an external save.
+- Handle stability across a NAS client remount was verified by the operator script; across a NAS reboot or firmware update it is not (Q-11).
+
 ## Limits (RI-3b)
 
-- Sharing is identity-pinned (D-64): it fails closed on rename, move or replacement and is development-only. Durable, rename-following sharing is RI-3c.
+- ~~Sharing is identity-pinned (D-64)~~: since RI-3c sharing is bound to stable references (D-70, D-74).
 - Principal status comes from a synthetic registry (development); Keycloak is RI-8. Disabling takes effect within `max_age` (60 s) or at once after `POST /v1/principals/{id}/status/invalidate`.
 - Revocation applies to the next request; streams and copies already authorized complete (D-66). Mount withdrawal is RI-5.
 - In dev the client uid equals the data uid (D-57), so the token, not the peer uid, separates clients from research processes there.

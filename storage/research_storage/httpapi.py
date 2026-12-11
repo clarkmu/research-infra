@@ -45,6 +45,7 @@ ALLOWED_RESEARCH_HEADERS = {PRINCIPAL_HEADER}
 B64 = r"^[A-Za-z0-9_-]*$"
 SPACE = r"^(personal|project|generated|home):[0-9a-f]{32}$"
 HEX32 = r"^[0-9a-f]{32}$"
+REF = r"^f_[0-9a-f]{20}$"
 
 
 # ------------------------------------------------------------------ models ---
@@ -90,10 +91,30 @@ class MembersBody(Strict):
 
 
 class ShareCreate(Strict):
-    space_id: str = Field(pattern=SPACE)
-    path: FsPath
+    """RI-3c: ``ref_id``, or ``space_id`` + ``path`` (the reference is created or reused)."""
+    ref_id: Optional[str] = Field(default=None, pattern=REF)
+    space_id: Optional[str] = Field(default=None, pattern=SPACE)
+    path: Optional[FsPath] = None
     recipient_principal_id: str = Field(pattern=HEX32)
     expected_identity: Optional[Identity] = None
+
+
+class RefCreate(Strict):
+    space_id: str = Field(pattern=SPACE)
+    path: FsPath
+    expected_identity: Optional[Identity] = None
+
+
+class RefReconfirm(Strict):
+    expected_identity: Identity
+    resume_shares: bool = False
+
+
+class RefOperation(Strict):
+    op: Literal["copy"]
+    path: Optional[FsPath] = None
+    target_space_id: str = Field(pattern=SPACE)
+    target_path: FsPath
 
 
 def dump(model: BaseModel) -> dict:
@@ -378,8 +399,10 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
     @app.post("/v1/shares")
     def create_share(request: Request, body: ShareCreate, actor=Depends(actor_dep)):
         only_query(request, set())
-        share, created = service.create_share(actor, body.space_id, dump(body.path), body.recipient_principal_id,
-                                              dump(body.expected_identity) if body.expected_identity else None)
+        share, created = service.create_share(actor, body.space_id, dump(body.path) if body.path else None,
+                                              body.recipient_principal_id,
+                                              dump(body.expected_identity) if body.expected_identity else None,
+                                              ref_id=body.ref_id)
         return ok(share, 201 if created else 200)
 
     @app.get("/v1/shares/{share_id}")
@@ -391,6 +414,56 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
     def revoke_share(request: Request, share_id: str, actor=Depends(actor_dep)):
         only_query(request, set())
         return ok(service.revoke_share(actor, share_id))
+
+    # -- references (RI-3c) ---------------------------------------------------------------------
+    @app.post("/v1/refs")
+    def create_ref(request: Request, body: RefCreate, actor=Depends(actor_dep)):
+        only_query(request, set())
+        ref, created = service.create_ref(actor, body.space_id, dump(body.path),
+                                          dump(body.expected_identity) if body.expected_identity else None)
+        return ok(ref, 201 if created else 200)
+
+    @app.get("/v1/refs/{ref_id}")
+    def get_ref(request: Request, ref_id: str, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.get_ref(actor, ref_id))
+
+    @app.get("/v1/refs/{ref_id}/entries")
+    def ref_entries(request: Request, ref_id: str, actor=Depends(actor_dep)):
+        only_query(request, {"path"})
+        return ok(service.ref_entries(actor, ref_id, request.query_params.get("path")))
+
+    @app.get("/v1/refs/{ref_id}/metadata")
+    def ref_metadata(request: Request, ref_id: str, actor=Depends(actor_dep)):
+        only_query(request, {"path"})
+        return ok(service.ref_metadata(actor, ref_id, request.query_params.get("path")))
+
+    @app.get("/v1/refs/{ref_id}/content")
+    def ref_content(request: Request, ref_id: str, actor=Depends(actor_dep)):
+        only_query(request, {"path"})
+        reader = service.open_ref_content(actor, ref_id, request.query_params.get("path"))
+        request_id = request.scope["state"]["request_id"]
+
+        def body():
+            try:
+                yield from reader.chunks()
+            except StorageError as exc:
+                log.warning(json.dumps({"event": "stream_aborted", "request_id": request_id, **exc.to_log()}))
+                raise
+            finally:
+                reader.close()
+        return StreamingResponse(body(), media_type="application/octet-stream",
+                                 headers={"content-length": str(reader.meta["size"])})
+
+    @app.post("/v1/refs/{ref_id}/operations")
+    def ref_operation(request: Request, ref_id: str, body: RefOperation, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.ref_operation(actor, ref_id, dump(body)))
+
+    @app.post("/v1/refs/{ref_id}/reconfirm")
+    def reconfirm_ref(request: Request, ref_id: str, body: RefReconfirm, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.reconfirm_ref(actor, ref_id, dump(body.expected_identity), body.resume_shares))
 
     # -- administration and events ---------------------------------------------------------------
     @app.post("/v1/principals/{principal_id}/status/invalidate")

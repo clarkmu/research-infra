@@ -26,6 +26,15 @@ so that it does not need them (D-61):
   reports it);
 * writes use ``w=1, j=true`` (acknowledged only once journaled).
 
+**References (RI-3c, D-71).** ``file_refs`` holds one document per *referenced* object
+(created lazily when something needs a durable handle: a share, an attachment), never an
+inventory of the filesystem. A reference binds a logical id to a physical identity (kernel
+handle) inside one space, with the last location where that identity was verified. The
+filesystem stays authoritative: the location is re-verified at every use and the record is
+corrected (``cas_ref``, compare-and-set on ``version``) when the object was renamed or
+moved; a reference whose object left its space or was replaced stops granting anything
+before any share that depends on it is updated (the reference is the commit point).
+
 Implementations: ``mongorepo.MongoRepository`` (pymongo, used by the service) and the
 in-memory fake in ``tests/fake_repository.py`` (offline tests). Both raise
 ``StorageError("metadata_unavailable")`` when the database cannot be reached, so a decision
@@ -42,7 +51,7 @@ import stat
 from datetime import datetime, timezone
 from typing import Iterable, Protocol
 
-SCHEMA_VERSION = 2  # deployment.schema_version once storage/mongodb/collections.json is applied
+SCHEMA_VERSION = 3  # deployment.schema_version once storage/mongodb/collections.json is applied
 DATABASE = "research_storage"
 USER = "ri_storage"
 # Existing applications' databases and MongoDB's own: never used, whatever the configuration says.
@@ -52,6 +61,7 @@ HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
 
 HEX32 = re.compile(r"^[0-9a-f]{32}$")
 SHARE_ID = re.compile(r"^s_[0-9a-f]{32}$")
+REF_ID = re.compile(r"^f_[0-9a-f]{20}$")
 EVENT_ID = re.compile(r"^e_[0-9a-f]{32}$")
 B64URL = re.compile(r"^[A-Za-z0-9_-]*$")
 
@@ -127,6 +137,11 @@ def unb64(text: str) -> bytes:
     return raw
 
 
+def location_key(raw: bytes) -> str:
+    """Prefix-preserving key of a location (hex of the raw bytes; '/' is ``2f``)."""
+    return raw.hex()
+
+
 def fs_path(raw: bytes) -> dict:
     out = {"raw": b64(raw)}
     try:
@@ -170,6 +185,20 @@ class Repository(Protocol):
                          events: list[dict]) -> dict | None:
         """Atomically move a share out of one of ``from_states``; returns the new document,
         or None if the share was not in such a state."""
+    def shares_for_ref(self, ref_id: str, states=("active", "suspended")) -> list[dict]: ...
+    def legacy_pinned_shares(self) -> list[dict]: ...
+
+    # references (RI-3c) ---------------------------------------------------------------
+    def get_ref(self, ref_id: str) -> dict | None: ...
+    def get_refs(self, ref_ids) -> dict[str, dict]: ...
+    def insert_ref(self, doc: dict) -> tuple[dict | None, bool]:
+        """Insert an active reference; (existing, False) when the object already has an
+        active reference in that space; (None, False) on a ref id collision."""
+    def cas_ref(self, ref_id: str, expected_version: int, set_fields: dict, events: list[dict],
+                transition: dict | None = None, unset=()) -> dict | None:
+        """Compare-and-set on ``version``; the new document or None."""
+    def refs_at_or_below(self, space_id: str, location_key: str) -> list[dict]: ...
+    def refs_page(self, after_id: str | None, limit: int, states=("active",)) -> list[dict]: ...
 
     # principal-status mirror ---------------------------------------------------------
     def get_status(self, principal_id: str) -> dict | None: ...

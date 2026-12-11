@@ -20,7 +20,7 @@ The infrastructure must run, and be accepted, **before either application is int
 | Component | How it runs | Why |
 |---|---|---|
 | Identity | Docker Compose (Keycloak + PostgreSQL), `restart: unless-stopped`; `identity/compose.yaml` via `identity/bin/ri-identity` (RI-1a) | Ordinary containers |
-| Storage service | Docker Compose. One container as the data UID with `CAP_DAC_READ_SEARCH` only, binding the persistent root with `rslave`, the state root, and the socket directory | Same pattern as Spark Chat's API container, without the Docker socket |
+| Storage service | Docker Compose. One container as the data UID with **no** capabilities (`cap_drop: ALL`; RI-3c decided against `CAP_DAC_READ_SEARCH`, D-72), binding the persistent root with `rslave`, the state root, and the socket directory | Same pattern as Spark Chat's API container, without the Docker socket |
 | MongoDB (`research_storage`) | Docker Compose, dedicated `mongod` 8.0.38 (pinned digest) with authentication, data under `RI_STATE_ROOT`, internal network only, no published port; `storage/compose.yaml` via `storage/bin/ri-storage db` (RI-3a, project `ri-dev-storage`) | Avoids the shared, unauthenticated 27017 (audit §13) |
 | Host mount service | **Host systemd service** (root, host mount namespace) | It must create mounts in the host namespace for propagation. A container would need `--privileged` plus host mount namespace, which is no smaller. Installing it is a host-level change that needs approval (RI-5). |
 
