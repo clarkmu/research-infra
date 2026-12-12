@@ -13,6 +13,27 @@ Application integration (steps 3 and 4) starts only with explicit operator appro
 
 **Gate.** RI-2 passed (operator runs, 2026-12-10); the host mount service builds on its mechanism.
 
+## Status checkpoint (2026-12-12)
+
+| Area | State |
+| --- | --- |
+| Independent research infrastructure (identity, storage, host mount service) | **Complete** |
+| Surtr (Spark Chat) integration, INT-1 | **Complete** |
+| JupyterHub integration, INT-2 | **Complete** |
+| NAS deployment (D-95) | **Complete**: `/mnt/nas/research/research-infra/persistent`; both apps and the host mount service switched |
+| Universal logout | **Implemented and accepted** (browser single logout 36/36) |
+| Surtr branding (D-96) | **Complete**, including the sidebar banner (spark-chat-v2 `189127d`) |
+| OpenShift deployment (D-97, D-98) | **Prepared, blocked by institutional networking**: the restricted ingress and nftables allowlist are live; no permanent OpenShift resources; tag `openshift-deployment-prepared-20261212` |
+| Direct HTTPS (D-99) | Feasibility done: subpaths rejected; separate hostnames viable; OpenShift recommended |
+| External deployment | **Pending** operator approval and network access (`docs/DEPLOYMENT-DEP1.md` §6) |
+| Demo preparation | **Remaining**: demo accounts and script, a walk-through rehearsal at the final URLs |
+
+**Post-demo TODO:**
+- a dedicated EgressIP for dept-tcs (then a single /32 allowlist);
+- the storage API refreshing the client registry before the peer-uid check;
+- recording the `int1-disabled` journal gap;
+- still open: D-20 (production data UID) and NAS export hardening (root squash).
+
 ## Rules for every milestone
 
 - **Data.** Synthetic data only, in `dev` or `acceptance` environments:

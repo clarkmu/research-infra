@@ -269,3 +269,76 @@ Acceptance commands used in DEP-1:
 - `dep1_chain.py`: the proxy chain, 21 checks.
 - `dep1_public_rehearsal.py`: TLS edge plus chain plus the browser suite.
 - `dep1_nas.py`: the NAS checks, 62 of them.
+
+## 6. External access: options, blocker and resuming (2026-12-12)
+
+**State.**
+- Restricted ingress live on 152.19.43.9:8443 with mutual TLS, behind the persistent nftables allowlist (D-98).
+- OpenShift objects rendered and validated (server-side dry-run).
+- **No permanent OpenShift resources deployed.**
+- **Institutional blocker:** the campus/department network passes only tcp/22 to 152.19.43.9. From the dept-tcs nodes, 8443 never reaches the host (nft accept counter 0). The operator's capture shows the same for VPN-originated 443: port-22 SYNs arrive on the physical interface, 443 SYNs do not.
+- Applications are reachable only through SSH tunnels (Surtr 15180, hub 18000, Keycloak 8480).
+
+**Checkpoint.** The annotated tag `openshift-deployment-prepared-20261212` is on `dd7ba13` (step B complete, blocker recorded). PKI stays in `~/.config/research-infra/ingress-pki` (0700, not in Git). Site config: `~/.config/research-infra/{openshift.env,ingress.env,ingress.env.pre-cutover,identity-client-urls.cutover.json}`; rendered manifests in `~/ocp-ri/`. Evidence: `~/code/agent-reports/research-infra/DEP-2-evidence/{openshift,egress-probe}/`.
+
+### Options (D-99)
+
+| | A. Spark IP with subpaths (`https://152.19.43.9/surtr/`, `/jupyter/`, `/auth/`) | B. Spark HTTPS with separate DNS hostnames | C. OpenShift reverse proxy (prepared) |
+| --- | --- | --- | --- |
+| Security | **Unsuitable.** One origin for researcher-controlled Jupyter content (notebook outputs, HTML files served by user servers), Surtr and Keycloak. Script in a notebook or HTML file would run with the Surtr and Keycloak origin: it could read Surtr API responses with the user's cookies and drive the Keycloak account pages. Cookie paths are not a security boundary within one origin, and SameSite and CORS do not apply to same-origin requests. | Separate origins per application, as now. Jupyter content keeps the hub's own same-origin model, same as today and as option C. | Same as B; the OpenShift router terminates TLS. |
+| Effort | Substantial: Surtr assumes the root path (58 absolute `/api/` references in 3 frontend files, a Vite build without `base`, cookies `Path=/`, a root-anchored nginx). JupyterHub `base_url` and Keycloak `KC_HTTP_RELATIVE_PATH=/auth` are native. | Small: the existing host-routed ingress, but browser-facing (no mutual TLS, no trusted proxy), on 443. Needs an ingress mode without a client certificate, about a template flag and tests. | None on the Spark: done and verified. |
+| Institutional | 443 from campus and VPN; a trusted certificate **for an IP address** (uncommon; ACME IP certificates need public validation reachability) | 443 from campus and VPN; three DNS A records to 152.19.43.9; a trusted certificate for those names | 8443 from the 51 cloudapps nodes (D-98) only; DNS and certificate already in place (router wildcard `*.apps.cloudapps.unc.edu`) |
+| Exposure | campus + VPN | campus + VPN | Routes are internet-facing unless `OCP_ROUTE_ALLOWED_SOURCES` restricts them to campus and VPN ranges (supported by the renderer; the router must see real client addresses) |
+
+**Recommendation:** **C**. It is prepared and verified end to end except for the one firewall opening, and it needs no DNS or certificate work. Restrict the Routes to the campus and VPN ranges with `OCP_ROUTE_ALLOWED_SOURCES`. **B** is the fallback if networking will open 443 to the Spark but not 8443 from the cluster. **A** is rejected (security, plus refactoring); no rehearsal was run.
+
+### Minimum remaining steps: option C
+
+1. **Network team:** allow tcp from 152.2.82.144–.212 (the 51 addresses in D-98) to 152.19.43.9:8443. No DNS or certificate requests.
+2. **Confirm the path:** rerun the secret-free reachability Job (as in step B: TCP, server certificate against the research-infra CA, 400 without a client certificate), then delete it. Optional: `sudo nft list table inet ri_ingress | grep counter` (the accept counter rises).
+3. **Optional Route restriction:** set `OCP_ROUTE_ALLOWED_SOURCES="<campus and VPN CIDRs>"` in `openshift.env`, re-render `deploy/openshift/render.py`, then dry-run.
+4. **Step C (OpenShift objects; operator approval):**
+   ```bash
+   oc project dept-tcs; P=~/.config/research-infra/ingress-pki
+   oc create secret generic ri-proxy-upstream-tls --from-file=tls.crt=$P/client.crt --from-file=tls.key=$P/client.key --from-file=ca.crt=$P/ca.crt
+   oc create configmap ri-proxy-nginx --from-file=nginx.conf=$HOME/ocp-ri/nginx.conf
+   oc apply -f ~/ocp-ri/connectivity-test.yaml
+   oc wait --for=condition=complete job/ri-spark-connectivity --timeout=120s; oc logs job/ri-spark-connectivity   # "ok client=152.2.82.x cert=CN=openshift-ri-proxy"
+   oc delete job ri-spark-connectivity
+   oc apply -f ~/ocp-ri/manifests.yaml && oc rollout status deploy/ri-proxy
+   ```
+5. **Step D (public issuer; operator approval; ends loopback sign-in through the tunnels):** back up `dev.env` and `identity-client-urls.json` as `*.pre-cutover`, install `identity-client-urls.cutover.json`, append `RI_IDENTITY_PUBLIC_URL=https://research-auth-dept-tcs.apps.cloudapps.unc.edu` and `RI_IDENTITY_TRUSTED_PROXIES=10.240.9.1/32` to `dev.env`, run `identity/bin/ri-identity up`. Then change the application env files:
+   - **INT-1 `int1.env`:**
+     - `SPARKCHAT2_OIDC_ISSUER=https://research-auth-dept-tcs.apps.cloudapps.unc.edu/realms/research`
+     - `SPARKCHAT2_OIDC_INTERNAL_URL=http://127.0.0.1:8480/realms/research`
+     - `SPARKCHAT2_OIDC_REDIRECT_URI=https://surtr-dept-tcs.apps.cloudapps.unc.edu/api/auth/oidc/callback`
+     - `SPARKCHAT2_OIDC_POST_LOGOUT_URI=https://surtr-dept-tcs.apps.cloudapps.unc.edu/`
+     - `SPARKCHAT2_COOKIE_SECURE=true`
+     - `SPARKCHAT2_ALLOWED_ORIGINS=https://surtr-dept-tcs.apps.cloudapps.unc.edu`
+   - **INT-2 `compose.env`:**
+     - `INT2_PUBLIC_URL=https://jupyterhub-dept-tcs.apps.cloudapps.unc.edu`
+     - `INT2_OIDC_ISSUER=https://research-auth-dept-tcs.apps.cloudapps.unc.edu/realms/research`
+     - `INT2_OIDC_INTERNAL_ISSUER=http://127.0.0.1:8480/realms/research`
+
+   Then recreate the API and the hub:
+   ```bash
+   cd ~/code/spark-chat-v2 && docker compose -p spark-chat-int1 -f deploy/int1.compose.yaml --env-file ~/.config/spark-chat-int1/compose.env up -d --no-deps --no-build api
+   cd ~/code/jupyterhub && docker compose -f int2/compose.yaml --env-file ~/.config/jupyterhub-int2/compose.env up -d --no-build hub
+   ```
+6. **Step E (browser acceptance):** `DEP1_CHAT=https://surtr-dept-tcs.apps.cloudapps.unc.edu DEP1_HUB=https://jupyterhub-dept-tcs.apps.cloudapps.unc.edu node deploy/acceptance/dep1_browser.mjs <out>` (single logout), plus a manual check from campus and from the VPN: sign-in, chat, upload visible in JupyterLab, sign-out from both.
+7. **Rollback:**
+   - `oc delete -f ~/ocp-ri/manifests.yaml; oc delete configmap ri-proxy-nginx; oc delete secret ri-proxy-upstream-tls`.
+   - Restore `dev.env`, `identity-client-urls.json`, `int1.env` and INT-2 `compose.env` from their `*.pre-cutover` copies, run `ri-identity up`, then recreate the api and hub.
+   - Ingress and firewall: return `ingress.env` to `ingress.env.pre-cutover` and run `ri-ingress render && up`, **then** `sudo deploy/ingress/ri-ingress-firewall --env ~/.config/research-infra/ingress.env rollback`.
+
+### Minimum remaining steps: option B
+
+1. **Network team:** allow tcp/443 to 152.19.43.9 from campus and the VPN pools (they provide the CIDRs).
+2. **DNS:** three A records to 152.19.43.9, for example `surtr.<dept domain>`, `jupyter.<dept domain>` and `auth.<dept domain>`.
+3. **Trusted TLS certificate** for the three names: UNC's certificate service (InCommon), or ACME DNS-01 if the department controls the zone. HTTP-01 does not work from a campus-only listener.
+4. **Reverse proxy:**
+   - Add a browser-facing mode to `deploy/ingress`: trusted certificate, no client certificate, no `set_real_ip_from`, and the allowlist set to the campus and VPN CIDRs.
+   - Set the listener to `152.19.43.9:443` and the three hostnames in `ingress.env`.
+   - Run `ri-ingress render`, `check` and `up`, then `sudo ri-ingress-firewall … install` (each CIDR must be /16 or narrower).
+5. **Identity and redirect URIs:** as in step D of option C, with the new hostnames (a new `identity-client-urls` file listing the new redirect and post-logout URIs).
+6. **Acceptance and rollback:** as in option C, steps 6 and 7, without the `oc` steps.

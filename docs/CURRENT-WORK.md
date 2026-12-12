@@ -1,5 +1,15 @@
 # Current work
 
+## State (2026-12-12, checkpoint): integrated and NAS deployments complete; external access waits on UNC networking
+
+- **Complete:** research infrastructure, INT-1 (Surtr) and INT-2 (JupyterHub) integration, the NAS deployment, universal logout, and Surtr branding. The sidebar banner is spark-chat-v2 `189127d`; INT-1 web image `spark-chat-v2-web:banner-20261212` (= `:int1`).
+- **External access:**
+  - The OpenShift option is prepared (tag `openshift-deployment-prepared-20261212` on `dd7ba13`); no permanent OpenShift resources exist.
+  - It is blocked because the campus network passes only tcp/22 to the Spark, from the cluster and from the VPN alike.
+  - Options and resume steps: `docs/DEPLOYMENT-DEP1.md` §6; decision D-99 (C recommended, B fallback, A rejected).
+- **Access today:** SSH tunnels only (Surtr 15180, hub 18000, Keycloak 8480); the active issuer is loopback.
+- **Remaining:** the networking response, the operator's choice of option, steps C to E, and demo preparation. The roadmap status table is in `docs/ROADMAP.md`.
+
 ## State (2026-12-12): DEP-2 NAS deployment live, Surtr branding; external ingress awaiting approval
 
 - **NAS storage in use** (D-95): `ri-dev-nas-storage` (`demo-nas.env`), root `/mnt/nas/research/research-infra/persistent`. The host mount service is rebound (release `9746a74be768`). Spark Chat INT-1 (displayed as **Surtr**) and JupyterHub INT-2 are switched to it; INT-1 database `spark_chat_int1_nas`. Preserved state is in `~/.local/state/research-infra/dep2-preserve-20261212/`.
