@@ -90,6 +90,13 @@ dept-tcs can also reach the proxy Service (equivalent to reaching the public Rou
 connectivity Job needs the allowlist):**
 
 1. Egress probe (no exposure): `oc apply -f egress-probe.yaml`; read the source addresses on the Spark with `journalctl -u ssh --since <start> | grep "banner exchange"`; `oc delete job ri-egress-probe`. One address means a stable egress. Several addresses (per-node egress) mean asking the cluster administrators for the egress range or an EgressIP. No TCP path to port 22 means asking for the campus path to `<port>` first.
+   **Result (2026-12-12, three pods on three nodes): per-node egress.** Each pod left through its
+   node's own address (no namespace EgressIP): oscompute45p, 58p and 59p appeared as `152.2.82.152`,
+   `.154` and `.163`, which match the nodes' DNS. The source therefore depends on pod placement, and the
+   same addresses carry every other tenant's pods on those nodes. Production compute nodes (DNS
+   `oscompute<N>p`): 51 addresses in `152.2.82.144`–`.212`. The /24 also holds the cloudapps-dev cluster,
+   a backup server (`.185`) and a campus DMZ host, so `152.2.82.0/24` is not a suitable allowlist. See
+   D-98 for the allowlist choice.
 2. *(approval)* Ingress on the Spark address with that allowlist, and the Spark host firewall rule admitting only that CIDR to `<port>` (§1, `~/.config/research-infra/ingress.env.cutover`).
 3. Secret, ConfigMap and connectivity Job; `client=` must match step 1.
 4. `oc apply -f manifests.yaml`.
