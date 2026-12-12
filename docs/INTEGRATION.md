@@ -1,6 +1,6 @@
-# Integration guide: Spark Chat and JupyterHub (prepared in RI-4/5, not implemented)
+# Integration guide: Spark Chat and JupyterHub
 
-Neither application is changed yet. This is what each integration does, using only interfaces that exist and are tested. Phases and approvals: `docs/ROADMAP.md` (INT-1 … INT-5).
+Status: INT-1 (Spark Chat, isolated deployment `spark-chat-int1`) and INT-2 (JupyterHub, isolated deployment `jupyterhub-int2`, repository `~/code/jupyterhub` `int2/`) are implemented on the development services; no production cutover. This is what each integration does, using only interfaces that exist and are tested. Phases and approvals: `docs/ROADMAP.md` (INT-1 … INT-5).
 
 ## 1. Authenticate against Keycloak (both)
 
@@ -30,19 +30,26 @@ Neither application is changed yet. This is what each integration does, using on
 
 Grants, revocations, archive and principal disable then appear in the running container within seconds, without a restart. Revocation hides the path; processes are not killed.
 
+Shared folders appear as `Shared/<owner username>/<folder name>` (D-88). File shares are never mounted (D-09): use the storage API (Spark Chat) or share the containing folder.
+
+INT-2 network: notebooks need the internet (pip, CRAN, git, datasets), so they run on their own bridge with icc disabled and bridge-scoped iptables/ip6tables rules (JupyterHub `host/firewall.sh`, chain prefix `JHUBINT2`) instead of an `--internal` network: NAS, host services, other Docker networks, link-local and IPv6 are dropped; only DNS and the hub API reach the host.
+
+## 4a. People directory (INT-2)
+
+`GET /v1/people?q=|username=|principal_id=…` (any authenticated principal, `act_for_principals`): principals that are active and hold some application's `user` role, as `{principal_id, username, display_name}` only. Spark Chat uses it to find share recipients and project members who never signed in to Spark Chat. Matching is by username only; no linking by username or e-mail happens anywhere.
+
+`PATCH /v1/projects/{id}` (owner): rename and description; event `project.updated`.
+
 ## 5. Generated Results
 
 - They live once in the principal's `generated:<pid>` space. JupyterLab sees them read-only at `/research/Generated`; Spark Chat reads them through the API (`/v1/spaces/generated:<pid>/...`). Same inode, no copy (verified).
-- Writing them (service-written outputs with provenance, publication to a project) is RI-6 and not implemented: today nothing but infrastructure can write there.
+- Spark Chat publishes sandbox outputs into the owner's Generated space with the `publish_generated` capability: one write up to 64 MiB, resumable uploads above (INT-2; no size limit beyond the sandbox's `/outputs`).
 
 ## 6. Remaining blockers (genuine)
 
 | Blocker | Affects | Needs |
 |---|---|---|
-| Host mount service not installed; host acceptance of the installed unit not run | JupyterHub | Operator approval, `sudo hostmount/deploy/install.sh install … --start` (hostmount/README.md) |
 | Keycloak is HTTP on 127.0.0.1:8480: browsers on other machines cannot reach it | Both | Hostname + TLS reverse proxy (RI-9), then redirect URIs for the real clients |
 | Production storage deployment: data uid (D-20), persistent root (D-21: new or adopt Spark Chat's), production env with `RI_STORAGE_API_STATUS_SOURCE=keycloak`, application client uids distinct from the data uid (D-62/D-67) | Both | Operator decisions, then `init-root`/`db configure`/`api up` |
 | Real accounts in Keycloak with `principal_id`, and data re-keyed from usernames to principal ids (INT-5) | Both | Migration plan with verified backups |
-| Generated Results writing/publication (RI-6) | Spark Chat outputs | RI-6 |
-| Jupyter server extension (RI-7: delete to service trash, symlink guard, EROFS messages) | JupyterHub (parity, not basic use) | RI-7 |
-| Research networks are `--internal` (no internet, D-52) | JupyterHub users installing packages | Operator decision |
+| Native deletes in JupyterLab are permanent (no storage-service trash); INT-2 has a realpath guard in the contents manager but no delete-to-trash extension | JupyterHub (parity) | RI-7 |
