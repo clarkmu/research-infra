@@ -19,6 +19,7 @@ spec:
         - name: test
           image: @@TEST_IMAGE@@
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 60m, memory: 120Mi}, limits: {cpu: 250m, memory: 128Mi}}
           volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
           command: ["/bin/bash", "-c"]
           args:

@@ -1,0 +1,60 @@
+# Egress address discovery (DEP-2). Run BEFORE the Spark ingress allowlist is set: it needs no secret,
+# no ingress listener and no firewall change. Each pod opens three bare TCP connections to the Spark's
+# EXISTING SSH port (@@SPARK_ADDRESS@@:@@PROBE_PORT@@), reads the banner, sends a non-SSH line and
+# closes; it never authenticates. On the Spark, sshd logs every such connection with its source:
+#   journalctl -u ssh --since "<start time printed by the pods>" | grep "banner exchange"
+#   -> "banner exchange: Connection from <EGRESS ADDRESS> port <port>: invalid format"
+# Three pods are spread over nodes when possible: one address = a stable egress (EgressIP or SNAT);
+# several = per-node egress (ask the cluster administrators for the range or an EgressIP).
+#   oc apply -f egress-probe.yaml && oc wait --for=condition=complete job/ri-egress-probe --timeout=180s
+#   oc logs -l job-name=ri-egress-probe --prefix ; oc delete job ri-egress-probe
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ri-egress-probe
+  namespace: @@NAMESPACE@@
+  labels: {app.kubernetes.io/part-of: research-infra}
+spec:
+  completions: 3
+  parallelism: 3
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: ri-egress-probe, app.kubernetes.io/part-of: research-infra}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: {matchLabels: {app.kubernetes.io/name: ri-egress-probe}}
+      containers:
+        - name: probe
+          image: @@TEST_IMAGE@@
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 60m, memory: 120Mi}, limits: {cpu: 250m, memory: 128Mi}}
+          env:
+            - {name: NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u; A=@@SPARK_ADDRESS@@; P=@@PROBE_PORT@@; ok=0
+              echo "node=$NODE pod_ip=$POD_IP start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              for i in 1 2 3; do
+                if exec 3<>"/dev/tcp/$A/$P" 2>/dev/null; then
+                  read -t 5 -r banner <&3 || banner="(no banner)"
+                  printf 'ri-egress-probe\r\n' >&3; exec 3>&- 3<&-
+                  echo "$(date -u +%H:%M:%S) connect $i to $A:$P OK (${banner%%$'\r'})"; ok=1
+                else
+                  echo "$(date -u +%H:%M:%S) connect $i to $A:$P FAILED (no TCP path from this namespace)"
+                fi
+                sleep 2
+              done
+              [ $ok = 1 ] && echo "RESULT: connected; read the source address in the Spark's sshd journal" || { echo "RESULT: no TCP path"; exit 1; }

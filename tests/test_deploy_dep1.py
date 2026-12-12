@@ -95,7 +95,9 @@ class OpenShiftRender(unittest.TestCase):
              "AUTH_HOST": s["OCP_AUTH_HOST"], "SPARK_ADDRESS": s["OCP_SPARK_ADDRESS"], "SPARK_PORT": s["OCP_SPARK_PORT"],
              "SPARK_TLS_NAME": s["OCP_SPARK_TLS_NAME"], "PROXY_IMAGE": s["OCP_PROXY_IMAGE"],
              "TEST_IMAGE": s["OCP_TEST_IMAGE"], "REPLICAS": "2", "CONFIG_SHA256": "x", "ROUTE": "chat",
-             "HOST": "chat.example.edu", "ROUTE_ALLOWLIST": "    # none"}
+             "HOST": "chat.example.edu", "ROUTE_ALLOWLIST": "    # none", "PROBE_PORT": s["OCP_EGRESS_PROBE_PORT"],
+             "CPU_REQUEST": s["OCP_PROXY_CPU_REQUEST"], "CPU_LIMIT": s["OCP_PROXY_CPU_LIMIT"],
+             "MEMORY_REQUEST": s["OCP_PROXY_MEMORY_REQUEST"], "MEMORY_LIMIT": s["OCP_PROXY_MEMORY_LIMIT"]}
         here = ROOT / "deploy" / "openshift"
         nginx = openshift.fill((here / "proxy-nginx.conf.template").read_text(), v)
         self.assertIn("proxy_ssl_verify              on;", nginx)
@@ -110,11 +112,22 @@ class OpenShiftRender(unittest.TestCase):
         self.assertIn("timeout-tunnel: 3600s", route)
         self.assertIn("termination: edge", route)
         self.assertIn("insecureEdgeTerminationPolicy: Redirect", route)
+        # DEP-2: resources satisfy namespace minimums (container memory >= 120Mi, pod CPU >= 60m)
+        self.assertIn('requests: {cpu: "100m", memory: "128Mi"}', manifests)
+        self.assertIn('limits: {cpu: "500m", memory: "256Mi"}', manifests)
+        for name in ("connectivity-test", "egress-probe"):
+            job = openshift.fill((here / f"{name}.yaml.template").read_text(), v)
+            self.assertIn("requests: {cpu: 60m, memory: 120Mi}", job)
+        probe = openshift.fill((here / "egress-probe.yaml.template").read_text(), v)
+        self.assertIn('A=152.19.43.9; P=22;', probe)
+        self.assertNotIn("secret", probe.split("apiVersion", 1)[1].lower())   # needs no Secret
 
     def test_refuses_unpinned_images_and_bad_names(self):
         for over in ({"OCP_PROXY_IMAGE": "nginxinc/nginx-unprivileged:latest"}, {"OCP_NAMESPACE": "Research_Infra"},
                      {"OCP_HUB_HOST": "chat.example.edu"}, {"OCP_SPARK_PORT": "70000"}, {"OCP_EXTRA": "1"},
-                     {"OCP_ROUTE_ALLOWED_SOURCES": "10.0.0.1/8"}):
+                     {"OCP_ROUTE_ALLOWED_SOURCES": "10.0.0.1/8"}, {"OCP_PROXY_CPU_REQUEST": "100"},
+                     {"OCP_PROXY_MEMORY_LIMIT": "256M"}, {"OCP_PROXY_CPU_REQUEST": "800m"},
+                     {"OCP_PROXY_MEMORY_REQUEST": "512Mi"}, {"OCP_EGRESS_PROBE_PORT": "0"}):
             with self.subTest(over=over), self.assertRaises((openshift.ConfigError, ValueError)):
                 openshift.settings({**OCP, **over})
 
