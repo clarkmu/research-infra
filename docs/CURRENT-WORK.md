@@ -1,5 +1,22 @@
 # Current work
 
+## State (2026-12-12): DEP-1 final deployment preparation, cutover awaiting operator approval
+
+Runbooks: `docs/DEPLOYMENT-DEP1.md` (ingress, OpenShift, public URLs, NAS, cutover and rollback) and `docs/OPERATIONS.md`.
+Accepted integration tagged `research-infra-integration-accepted-20261212` in all three repositories, with images `:accepted-20261212`.
+
+- **Single logout** (D-89, D-90):
+  - OIDC back-channel logout to both applications, through a relay on the identity network.
+  - Spark Chat ends sessions by `sid`, and its tabs re-check every 15 s.
+  - The hub ends the researcher's browser sessions on every device, and a session hook closes JupyterLab sockets with 4401.
+  - The server's own token keeps reporting activity, and the guarded idle culler runs.
+  - Per-user serialization of token refresh.
+  - Live: 36/36 browser checks.
+- **Restricted Spark ingress** (D-91): `ri-dev-ingress`, with mutual TLS, an allowlist and a Keycloak sign-in path allowlist; listening on loopback only.
+- **OpenShift proxy** (D-92): rendered manifests; run locally in the same image (chain 21/21); **not applied**.
+- **Public identity mode** (D-93): `identity/public.yaml`; rehearsed end to end on loopback with `.test` names (36/36), then reverted.
+- **NAS demo storage** (D-94): new deployment `deploy/env/dep1-demo-nas.env.example`, **not created**. Disposable NAS acceptance 62/62.
+
 ## State (2026-12-11)
 
 **RI-4/5 is implemented (virtualized filesystem and host mount service), pending operator review and approval to install the root unit.** RI-3d was accepted with its limitations.

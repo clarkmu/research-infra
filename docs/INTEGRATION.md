@@ -49,7 +49,7 @@ INT-2 network: notebooks need the internet (pip, CRAN, git, datasets), so they r
 
 | Blocker | Affects | Needs |
 |---|---|---|
-| Keycloak is HTTP on 127.0.0.1:8480: browsers on other machines cannot reach it | Both | Hostname + TLS reverse proxy (RI-9), then redirect URIs for the real clients |
+| Publication beyond the Spark (DEP-1 prepared: restricted ingress, OpenShift proxy, public identity mode; rehearsed on loopback) | Both | Operator approval, OpenShift namespace, egress CIDR and firewall path (`docs/DEPLOYMENT-DEP1.md`) |
 | Production storage deployment: data uid (D-20), persistent root (D-21: new or adopt Spark Chat's), production env with `RI_STORAGE_API_STATUS_SOURCE=keycloak`, application client uids distinct from the data uid (D-62/D-67) | Both | Operator decisions, then `init-root`/`db configure`/`api up` |
 | Real accounts in Keycloak with `principal_id`, and data re-keyed from usernames to principal ids (INT-5) | Both | Migration plan with verified backups |
 | Native deletes in JupyterLab are permanent (no storage-service trash); INT-2 has a realpath guard in the contents manager but no delete-to-trash extension | JupyterHub (parity) | RI-7 |
