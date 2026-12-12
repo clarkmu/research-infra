@@ -8,6 +8,19 @@
 - **OpenShift** (D-97): `openshift.env` for dept-tcs rendered to `~/ocp-ri`; server-side dry-run OK; egress probe Job prepared; **nothing applied**. Cutover copies `ingress.env.cutover` and `identity-client-urls.cutover.json` are prepared and inactive.
 - **Next (operator approval):** egress probe → ingress listener, allowlist and host firewall rule → connectivity Job → manifests → public identity mode → acceptance at the real URLs (`docs/DEPLOYMENT-DEP1.md` §2, §5).
 
+### Step B (2026-12-12): restricted ingress active on 152.19.43.9:8443; OpenShift path blocked upstream of the socket
+
+- Host firewall: nftables table `inet ri_ingress` (unit `ri-ingress-firewall.service`, operator-installed): tcp 152.19.43.9:8443 only from the 51 production compute nodes (D-98); nothing else changed (ufw is installed but inactive and was left so).
+- `ri-dev-ingress` listens on 152.19.43.9:8443 (mutual TLS mandatory) and on the relay 10.240.9.1:18490; the loopback test listener 127.0.0.1:18443 is gone.
+- Verified: the Spark itself (even with a valid client certificate) and containers are dropped; SSH, the loopback applications and the back-channel relay work.
+- **Open:** from OpenShift, port 22 connects but 8443, 18443 and a closed port all time out (filtered before the host's sockets). Next: read the nft counters to tell a campus or department firewall from a host rule.
+
+### Post-demo TODO
+
+- Obtain a dedicated OpenShift **EgressIP** for dept-tcs from the cloudapps administrators. Then replace the 51-node allowlist (D-98) with that /32 in `ingress.env` and run `ri-ingress render && up` and `sudo ri-ingress-firewall install`.
+- Storage API: refresh the client registry before the connection-level peer-uid check (D-95 finding).
+- Record the pre-existing `int1-disabled` journal gap (`research-admin disable … --reason`).
+
 ## State (2026-12-12): DEP-1 final deployment preparation (superseded by DEP-2 above)
 
 Runbooks: `docs/DEPLOYMENT-DEP1.md` (ingress, OpenShift, public URLs, NAS, cutover and rollback) and `docs/OPERATIONS.md`.

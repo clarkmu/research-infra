@@ -56,6 +56,13 @@ deploy/ingress/ri-ingress --env $E status | logs | reload | down
 
 Then run `render`, `check` and `up`. The development listener stays loopback-only until then.
 
+**Host firewall (DEP-2):** `sudo deploy/ingress/ri-ingress-firewall --env <ingress.env> install|status|rollback`.
+- **Install** adds one nftables table, `inet ri_ingress`, which drops tcp `INGRESS_LISTEN` from every source outside `INGRESS_ALLOW`, including this host and its containers. It changes nothing else.
+- **Persistence:** `ri-ingress-firewall.service` loads `/etc/research-infra/ri-ingress-firewall.nft` at boot.
+- **Rollback** removes only that table, the unit and the rules file.
+- ufw is installed on the Spark but inactive; it is deliberately left that way, because enabling it would impose host-wide default policies.
+- **Allowlist changes:** edit `INGRESS_ALLOW`, then run `ri-ingress render && ri-ingress up` and `sudo ri-ingress-firewall … install`.
+
 DEP-2 prepared these values, inactive, in `~/.config/research-infra/ingress.env.cutover`: listener
 `152.19.43.9:8443` and the three dept-tcs hostnames. `INGRESS_ALLOW` holds the placeholder
 `EGRESS_CIDR_FROM_PROBE`, which the renderer refuses, until the egress probe (§2) supplies the address.
