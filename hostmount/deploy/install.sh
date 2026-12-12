@@ -58,7 +58,9 @@ from research_storage import config as c; c.load('$ETC/hostmount.env')" || die "
   install -m 0644 -o root -g root "$rel/hostmount/deploy/ri-hostmount.service" "$UNIT"
   systemctl daemon-reload
   echo "installed $rev (not started)"
-  if [ "$start" = 1 ]; then systemctl enable --now ri-hostmount.service; systemctl --no-pager status ri-hostmount.service | head -5; fi
+  # DEP-2: restart, not 'enable --now', so that a running service picks up the new code and binding.
+  if [ "$start" = 1 ]; then systemctl enable ri-hostmount.service; systemctl restart ri-hostmount.service
+    systemctl --no-pager status ri-hostmount.service | head -5; fi
   ;;
 client-add)
   [ -x "$BASE/current/hostmount/bin/ri-hostmount" ] || die "not installed"
