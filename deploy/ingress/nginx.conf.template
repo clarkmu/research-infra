@@ -35,6 +35,10 @@ http {
     @@SET_REAL_IP_FROM@@
     real_ip_header X-Forwarded-For;
     real_ip_recursive on;
+    # The source allowlist is checked on the TCP peer ($realip_remote_addr), never on the address the
+    # realip module takes from X-Forwarded-For (the browser's): allow/deny would see the rewritten
+    # address and refuse every real browser (DEP-2 fix; DEP-1 tests used local addresses for both).
+    geo $realip_remote_addr $ri_peer_allowed { default 0; @@ALLOW_GEO@@ }
 
     map $http_upgrade $connection_upgrade { default upgrade; "" ""; }
     # Shared workstations: pages and API answers are never stored by the browser (back navigation
@@ -70,8 +74,7 @@ http {
     # Default: anything not addressed to one of the three hostnames, plus the connectivity check.
     server {
         listen @@LISTEN@@ ssl default_server;
-        @@ALLOW@@
-        deny all;
+        if ($ri_peer_allowed = 0) { return 403; }
         location = /.ri-ingress/health {
             default_type text/plain;
             return 200 "ok client=$remote_addr cert=$ssl_client_s_dn\n";
@@ -83,8 +86,7 @@ http {
     server {
         listen @@LISTEN@@ ssl;
         server_name @@CHAT_HOST@@;
-        @@ALLOW@@
-        deny all;
+        if ($ri_peer_allowed = 0) { return 403; }
         client_max_body_size 1100m;    # the API enforces its own chunk size; resumable uploads
         location = /api/auth/oidc/backchannel-logout { return 404; }   # relay only
         location / {
@@ -102,8 +104,7 @@ http {
     server {
         listen @@LISTEN@@ ssl;
         server_name @@HUB_HOST@@;
-        @@ALLOW@@
-        deny all;
+        if ($ri_peer_allowed = 0) { return 403; }
         client_max_body_size 1100m;    # JupyterLab sends large files in 1 MiB chunks
         location = /hub/research/backchannel-logout { return 404; }   # relay only
         location / {
@@ -124,8 +125,7 @@ http {
     server {
         listen @@LISTEN@@ ssl;
         server_name @@AUTH_HOST@@;
-        @@ALLOW@@
-        deny all;
+        if ($ri_peer_allowed = 0) { return 403; }
         client_max_body_size 64k;
         location ~ ^/realms/@@REALM@@/(protocol/openid-connect/(auth|logout|logout/logout-confirm|certs)|login-actions/[a-z-]+|\.well-known/openid-configuration)$ {
             proxy_pass http://@@AUTH_UPSTREAM@@;

@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Host firewall for the restricted Spark ingress (DEP-2). Run with sudo, only with operator approval.
+#
+#   sudo deploy/ingress/ri-ingress-firewall --env <ingress.env> show | apply | rollback
+#
+# Uses ufw (the host's firewall). It touches ONLY tcp to INGRESS_LISTEN (address:port): one
+# "allow from <cidr>" per INGRESS_ALLOW entry, then "deny" for every other source, inserted at the TOP
+# of the rule list so no existing rule can widen them. Every rule carries the comment
+# "ri-ingress <address>:<port>"; rollback deletes exactly the rules with that comment. Other rules
+# (SSH, applications), default policies and Docker's rules are never changed. ufw keeps the rules in
+# /etc/ufw/user.rules, so they persist across reboots; apply first copies user.rules and user6.rules to
+# *.pre-ri-ingress-<UTC time>.
+set -euo pipefail
+die() { echo "ri-ingress-firewall: $*" >&2; exit 2; }
+[[ "$(id -u)" == 0 ]] || die "run with sudo"
+[[ "${1:-}" == "--env" && -f "${2:-}" ]] || die "usage: ri-ingress-firewall --env <ingress.env> show|apply|rollback"
+ENV_FILE="$2"; CMD="${3:-}"
+get() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -1; }
+LISTEN="$(get INGRESS_LISTEN)"; ALLOW="$(get INGRESS_ALLOW)"
+ADDR="${LISTEN%:*}"; PORT="${LISTEN##*:}"
+[[ "$ADDR" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && "$ADDR" != 0.0.0.0 && ! "$ADDR" =~ ^127\. ]] \
+  || die "INGRESS_LISTEN must be a specific external IPv4 address:port (got '$LISTEN')"
+[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "bad port in INGRESS_LISTEN"
+(( PORT != 22 )) || die "refusing to manage port 22 (SSH)"
+TAG="ri-ingress $ADDR:$PORT"
+CIDRS=()
+for c in $ALLOW; do
+  python3 -I -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=True); sys.exit(n.version != 4 or n.prefixlen < 16)' "$c" \
+    || die "INGRESS_ALLOW entry '$c' is not an IPv4 network of /16 or narrower"
+  CIDRS+=("$c")
+done
+command -v ufw >/dev/null || die "ufw not installed"
+ufw status | head -1 | grep -q "Status: active" || die "ufw is not active; refusing (nothing would be enforced)"
+
+tagged() { ufw status numbered | grep -F "# $TAG" | sed -n 's/^\[ *\([0-9]\+\)\].*/\1/p'; }
+rollback() {
+  local n
+  while n="$(tagged | sort -n | tail -1)"; [[ -n "$n" ]]; do ufw --force delete "$n" >/dev/null; done
+}
+show() {
+  ufw status verbose | sed -n '1,4p'
+  echo "rules for tcp $ADDR:$PORT (comment '$TAG'):"
+  ufw status numbered | grep -F "# $TAG" || echo "  (none)"
+  echo "allow entries: $(ufw status numbered | grep -F "# $TAG" | grep -c ALLOW || true); deny entries: $(ufw status numbered | grep -F "# $TAG" | grep -c DENY || true)"
+}
+
+case "$CMD" in
+  show) show ;;
+  apply)
+    (( ${#CIDRS[@]} > 0 )) || die "INGRESS_ALLOW is empty"
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    for f in user.rules user6.rules; do [[ -f /etc/ufw/$f ]] && cp -p "/etc/ufw/$f" "/etc/ufw/$f.pre-ri-ingress-$ts"; done
+    echo "backup: /etc/ufw/user.rules.pre-ri-ingress-$ts"
+    rollback                                   # idempotent: replace this tool's rules only
+    v4="$(ufw status numbered | grep -E '^\[ *[0-9]+\]' | grep -vc '(v6)' || true)"
+    if (( v4 == 0 )); then                     # no rules yet: append in order (allows, then deny)
+      for c in "${CIDRS[@]}"; do ufw allow proto tcp from "$c" to "$ADDR" port "$PORT" comment "$TAG" >/dev/null; done
+      ufw deny proto tcp to "$ADDR" port "$PORT" comment "$TAG" >/dev/null
+    else                                       # insert at the top: deny first, then allows above it
+      ufw insert 1 deny proto tcp to "$ADDR" port "$PORT" comment "$TAG" >/dev/null
+      for (( i=${#CIDRS[@]}-1; i>=0; i-- )); do
+        ufw insert 1 allow proto tcp from "${CIDRS[$i]}" to "$ADDR" port "$PORT" comment "$TAG" >/dev/null
+      done
+    fi
+    show ;;
+  rollback) rollback; show ;;
+  *) die "commands: show | apply | rollback" ;;
+esac

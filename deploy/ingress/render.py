@@ -108,7 +108,7 @@ def render(s: dict, template: str) -> str:
         "REALM": s["INGRESS_REALM"], "TLS_DIR": s["INGRESS_TLS_DIR"],
         "CHAT_UPSTREAM": s["INGRESS_CHAT_UPSTREAM"], "CHAT_API_UPSTREAM": s["INGRESS_CHAT_API_UPSTREAM"],
         "HUB_UPSTREAM": s["INGRESS_HUB_UPSTREAM"], "AUTH_UPSTREAM": s["INGRESS_AUTH_UPSTREAM"],
-        "ALLOW": " ".join(f"allow {c};" for c in s["_allow"]),
+        "ALLOW_GEO": " ".join(f"{c} 1;" for c in s["_allow"]),
         "RELAY_ALLOW": " ".join(f"allow {c};" for c in s["_relay_allow"]),
         "SET_REAL_IP_FROM": " ".join(f"set_real_ip_from {c};" for c in s["_trusted"]),
     }

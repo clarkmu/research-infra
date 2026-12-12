@@ -55,7 +55,11 @@ class IngressRender(unittest.TestCase):
         self.assertNotIn("@@", conf)
         self.assertIn("listen 152.19.43.9:8443 ssl", conf)
         self.assertRegex(conf, r"ssl_verify_client\s+on;")
-        self.assertIn("allow 198.51.100.16/29;", conf)
+        # DEP-2: the allowlist is evaluated on the TCP peer, not on the X-Forwarded-For address
+        self.assertIn("geo $realip_remote_addr $ri_peer_allowed { default 0; 198.51.100.16/29 1; }", conf)
+        self.assertEqual(conf.count("if ($ri_peer_allowed = 0) { return 403; }"), 4)
+        self.assertNotIn("allow 198.51.100.16/29;", conf)
+        self.assertIn("allow 10.240.9.0/24;", conf)          # relay: plain allowlist (never a trusted proxy)
         self.assertIn("set_real_ip_from 198.51.100.16/29;", conf)   # trusted proxies default to the allowlist
         self.assertIn("proxy_buffering off;", conf)
         self.assertIn("proxy_request_buffering off;", conf)
