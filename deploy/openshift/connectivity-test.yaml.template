@@ -1,0 +1,44 @@
+# One-shot connectivity test from the namespace to the Spark ingress (DEP-1). Run:
+#   oc apply -f connectivity-test.yaml && oc wait --for=condition=complete job/ri-spark-connectivity --timeout=120s; oc logs job/ri-spark-connectivity
+# It needs the Secret ri-proxy-upstream-tls. Delete afterwards: oc delete job ri-spark-connectivity
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ri-spark-connectivity
+  namespace: @@NAMESPACE@@
+  labels: {app.kubernetes.io/part-of: research-infra}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: test
+          image: @@TEST_IMAGE@@
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u; A=@@SPARK_ADDRESS@@; P=@@SPARK_PORT@@; N=@@SPARK_TLS_NAME@@; ok=1
+              echo "1. TCP connect $A:$P"
+              if timeout 5 bash -c "</dev/tcp/$A/$P"; then echo "   PASS"; else echo "   FAIL: no TCP path (network policy, egress firewall, campus firewall or Spark host firewall)"; ok=0; fi
+              echo "2. mutual TLS + health"
+              out=$(curl -sS --max-time 10 --cacert /tls/ca.crt --cert /tls/tls.crt --key /tls/tls.key \
+                    --resolve "$N:$P:$A" "https://$N:$P/.ri-ingress/health" 2>&1); echo "   $out"
+              case "$out" in ok\ client=*) echo "   PASS (the address after client= is this namespace's egress address)";; *) echo "   FAIL"; ok=0;; esac
+              echo "3. without the client certificate (must be refused)"
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert /tls/ca.crt --resolve "$N:$P:$A" "https://$N:$P/.ri-ingress/health")
+              if [ "$code" = 400 ] || [ "$code" = 000 ]; then echo "   PASS ($code)"; else echo "   FAIL ($code)"; ok=0; fi
+              for h in @@CHAT_HOST@@ @@HUB_HOST@@ @@AUTH_HOST@@; do
+                code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert /tls/ca.crt --cert /tls/tls.crt --key /tls/tls.key \
+                       --resolve "$N:$P:$A" -H "Host: $h" "https://$N:$P/")
+                echo "4. $h via the ingress: HTTP $code"
+              done
+              [ $ok = 1 ] && echo RESULT: PASS || { echo RESULT: FAIL; exit 1; }
+      volumes:
+        - name: tls
+          secret: {secretName: ri-proxy-upstream-tls, defaultMode: 0440}

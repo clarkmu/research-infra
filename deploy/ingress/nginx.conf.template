@@ -1,0 +1,164 @@
+# research-infra restricted ingress on the Spark (DEP-1). Rendered by deploy/ingress/render.py from
+# an env file (double-at placeholders; nginx's own $variables are untouched). Never edit the rendered copy.
+#
+#   OpenShift Route (TLS) -> OpenShift reverse proxy pod -> THIS (mutual TLS, source allowlist)
+#     -> Spark Chat web 127.0.0.1:15180 | JupyterHub proxy 127.0.0.1:18000 | Keycloak 127.0.0.1:8480
+#
+# Only the three application hostnames are served. Databases, storage and host mount sockets,
+# Docker, model services and every other port stay on loopback or private interfaces.
+# A second listener (relay) lets Keycloak's container deliver back-channel logout tokens to the
+# applications' loopback endpoints; it accepts only the identity network and two POST paths.
+
+worker_processes 2;
+worker_rlimit_nofile 16384;
+pid /tmp/nginx.pid;
+error_log stderr warn;
+
+events { worker_connections 4096; }
+
+http {
+    client_body_temp_path /tmp/client_body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    server_tokens off;
+    types_hash_max_size 2048;
+
+    log_format ri '$remote_addr [$time_iso8601] "$host" "$request_method $uri" $status $body_bytes_sent '
+                  '$request_time cert="$ssl_client_s_dn" verify=$ssl_client_verify';
+    access_log /dev/stdout ri;
+
+    # The OpenShift proxy is the only client (mutual TLS + source allowlist below). Its
+    # X-Forwarded-For carries the browser's address, set by the OpenShift router; trust it only
+    # from the designated proxy addresses. Every other X-Forwarded-* is overwritten here.
+    @@SET_REAL_IP_FROM@@
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    map $http_upgrade $connection_upgrade { default upgrade; "" ""; }
+    # Shared workstations: pages and API answers are never stored by the browser (back navigation
+    # after logout shows nothing cached). Static assets keep the application's caching.
+    map $upstream_http_content_type $ri_cache_control {
+        ~*^(text/html|application/json|application/x-ndjson) "no-store";
+        default $upstream_http_cache_control;
+    }
+
+    ssl_certificate         @@TLS_DIR@@/server.crt;
+    ssl_certificate_key     @@TLS_DIR@@/server.key;
+    ssl_client_certificate  @@TLS_DIR@@/ca.crt;
+    ssl_verify_client       on;
+    ssl_verify_depth        1;
+    ssl_protocols           TLSv1.3 TLSv1.2;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache       shared:ri:10m;
+    ssl_session_timeout     1h;
+
+    keepalive_timeout 75s;
+    client_header_timeout 30s;
+    client_body_timeout 300s;          # per read: slow upload links
+    send_timeout 3600s;
+    proxy_connect_timeout 10s;
+    proxy_read_timeout 3600s;          # quiet WebSockets, terminals and followed chat turns
+    proxy_send_timeout 3600s;
+    proxy_http_version 1.1;
+    proxy_buffering off;               # streaming (NDJSON turns, kernels, terminals) passes as written
+    proxy_request_buffering off;       # uploads stream to the application (resumable chunks)
+    proxy_hide_header Cache-Control;
+    add_header Cache-Control $ri_cache_control always;
+
+    # Default: anything not addressed to one of the three hostnames, plus the connectivity check.
+    server {
+        listen @@LISTEN@@ ssl default_server;
+        @@ALLOW@@
+        deny all;
+        location = /.ri-ingress/health {
+            default_type text/plain;
+            return 200 "ok client=$remote_addr cert=$ssl_client_s_dn\n";
+        }
+        location / { return 421; }
+    }
+
+    # Spark Chat (web container, which proxies /api to the API).
+    server {
+        listen @@LISTEN@@ ssl;
+        server_name @@CHAT_HOST@@;
+        @@ALLOW@@
+        deny all;
+        client_max_body_size 1100m;    # the API enforces its own chunk size; resumable uploads
+        location = /api/auth/oidc/backchannel-logout { return 404; }   # relay only
+        location / {
+            proxy_pass http://@@CHAT_UPSTREAM@@;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Connection "";
+        }
+    }
+
+    # JupyterHub (configurable-http-proxy: hub and single-user servers, WebSockets, terminals).
+    server {
+        listen @@LISTEN@@ ssl;
+        server_name @@HUB_HOST@@;
+        @@ALLOW@@
+        deny all;
+        client_max_body_size 1100m;    # JupyterLab sends large files in 1 MiB chunks
+        location = /hub/research/backchannel-logout { return 404; }   # relay only
+        location / {
+            proxy_pass http://@@HUB_UPSTREAM@@;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+        }
+    }
+
+    # Keycloak: only what browser sign-in and sign-out need. No admin console or admin API, no
+    # master realm, no token, introspection, user-info, registration or account endpoints (the
+    # applications reach those on loopback).
+    server {
+        listen @@LISTEN@@ ssl;
+        server_name @@AUTH_HOST@@;
+        @@ALLOW@@
+        deny all;
+        client_max_body_size 64k;
+        location ~ ^/realms/@@REALM@@/(protocol/openid-connect/(auth|logout|logout/logout-confirm|certs)|login-actions/[a-z-]+|\.well-known/openid-configuration)$ {
+            proxy_pass http://@@AUTH_UPSTREAM@@;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Host $host;
+            proxy_set_header X-Forwarded-Port 443;
+        }
+        location /resources/ {
+            proxy_pass http://@@AUTH_UPSTREAM@@;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Host $host;
+        }
+        location / { return 404; }
+    }
+
+    # Back-channel logout relay: Keycloak (container on the identity network) -> application
+    # endpoints on loopback. Not TLS: it never leaves the host.
+    server {
+        listen @@RELAY_LISTEN@@;
+        @@RELAY_ALLOW@@
+        deny all;
+        client_max_body_size 16k;
+        location = /spark-chat/backchannel-logout {
+            limit_except POST { deny all; }
+            proxy_pass http://@@CHAT_API_UPSTREAM@@/api/auth/oidc/backchannel-logout;
+        }
+        location = /jupyterhub/backchannel-logout {
+            limit_except POST { deny all; }
+            proxy_pass http://@@HUB_UPSTREAM@@/hub/research/backchannel-logout;
+        }
+        location / { return 404; }
+    }
+}

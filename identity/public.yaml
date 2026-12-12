@@ -1,0 +1,18 @@
+# DEP-1: public sign-in address. Added by ri-identity only when RI_IDENTITY_PUBLIC_URL is set (the
+# Keycloak port stays bound to loopback; the restricted Spark ingress publishes the sign-in paths).
+#
+# * KC_HOSTNAME: browsers and the issuer ("iss") use the public https URL; every token carries it.
+# * KC_HOSTNAME_BACKCHANNEL_DYNAMIC: requests that arrive on loopback without forwarded headers
+#   (the applications' token, certs and logout calls) get loopback endpoint URLs, so the
+#   applications keep talking to Keycloak directly while validating the public issuer.
+# * KC_PROXY_HEADERS / KC_PROXY_TRUSTED_ADDRESSES: X-Forwarded-* is honoured only from the address
+#   the ingress connections arrive from (the identity edge network's gateway, as the published
+#   loopback port delivers them); the ingress overwrites every X-Forwarded-* header it passes.
+services:
+  keycloak:
+    environment:
+      KC_HOSTNAME: ${RI_IDENTITY_PUBLIC_URL:?RI_IDENTITY_PUBLIC_URL is required}
+      KC_HOSTNAME_STRICT: "true"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_PROXY_TRUSTED_ADDRESSES: ${RI_IDENTITY_TRUSTED_PROXIES:?RI_IDENTITY_TRUSTED_PROXIES is required}

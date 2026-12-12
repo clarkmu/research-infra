@@ -86,6 +86,17 @@ if [[ -n "$OVERRIDE" ]]; then
   COMPOSE_FILES+=(-f "$HERE/$OVERRIDE")
 fi
 
+# DEP-1: public sign-in address (published through the restricted Spark ingress). Unset: loopback only.
+PUBLIC_URL="${ENV[RI_IDENTITY_PUBLIC_URL]:-}"
+if [[ -n "$PUBLIC_URL" ]]; then
+  [[ "$PUBLIC_URL" =~ ^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
+    || die "RI_IDENTITY_PUBLIC_URL must be https://<lowercase DNS name> (no port, no path)"
+  TRUSTED="${ENV[RI_IDENTITY_TRUSTED_PROXIES]:-}"
+  [[ "$TRUSTED" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/(2[4-9]|3[0-2])(,[0-9]{1,3}(\.[0-9]{1,3}){3}/(2[4-9]|3[0-2]))*$ ]] \
+    || die "RI_IDENTITY_TRUSTED_PROXIES: comma separated IPv4 CIDRs (/24 or narrower) the ingress connections arrive from"
+  COMPOSE_FILES+=(-f "$HERE/public.yaml")
+fi
+
 compose() {
   RI_IDENTITY_DB_UID="$(stat -c %u "$PGDIR")" RI_IDENTITY_DB_GID="$(stat -c %g "$PGDIR")" \
     docker compose --env-file "$ENV_FILE" --project-directory "$HERE" "${COMPOSE_FILES[@]}" "$@"
