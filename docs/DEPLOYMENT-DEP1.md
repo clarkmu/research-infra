@@ -1,8 +1,9 @@
 # DEP-1: final deployment preparation (cutover and rollback runbook)
 
-Status 2026-12-12: prepared and tested on loopback. **Cutover is not performed; it needs operator
-approval**, and its OpenShift part needs a confirmed namespace. The live-validated items are
-distinguished from prepared-only items in each section.
+Status 2026-12-12 (DEP-2): **the NAS deployment is live** and the integrated applications (Surtr, the
+INT-1 Spark Chat deployment, and JupyterHub INT-2) use it (§4). The OpenShift site configuration for
+namespace `dept-tcs` is rendered and validated by server-side dry-run, **not applied** (§2). External
+ingress, the public issuer and the Routes still need operator approval (§5).
 
 ```
 browser ──https──▶ OpenShift Route (edge TLS, per hostname)
@@ -18,9 +19,9 @@ Keycloak container ─▶ relay 10.240.9.1:18490 (same nginx, identity network o
 | --- | --- |
 | Single logout, activity reporting, idle culling | Live on INT-1/INT-2; 36/36 browser checks (loopback and public-mode rehearsal) |
 | Restricted Spark ingress | Running as `ri-dev-ingress`; loopback test listener 127.0.0.1:18443 and relay; 21/21 chain checks |
-| OpenShift proxy configuration | Rendered config run locally in the same unprivileged image (chain checks); **manifests not applied** (no namespace) |
+| OpenShift proxy configuration | Site file `~/.config/research-infra/openshift.env` (dept-tcs); server-side dry-run of every object, pods admitted under `restricted-v2`; **not applied** |
 | Public URLs (Keycloak, Spark Chat, JupyterHub) | Rehearsed end to end with `.test` hostnames on loopback, then reverted |
-| NAS-backed storage | 62/62 checks on a disposable NAS root (emulated host namespace); **demo deployment not created** |
+| NAS-backed storage | **Live (DEP-2):** `ri-dev-nas-storage`, storage_id `38fff83a-…`; applications switched; live cross-application acceptance 30/30, browser single logout 36/36 |
 
 ## 1. Restricted Spark ingress (`deploy/ingress`)
 
@@ -55,11 +56,16 @@ deploy/ingress/ri-ingress --env $E status | logs | reload | down
 
 Then run `render`, `check` and `up`. The development listener stays loopback-only until then.
 
+DEP-2 prepared these values, inactive, in `~/.config/research-infra/ingress.env.cutover`: listener
+`152.19.43.9:8443` and the three dept-tcs hostnames. `INGRESS_ALLOW` holds the placeholder
+`EGRESS_CIDR_FROM_PROBE`, which the renderer refuses, until the egress probe (§2) supplies the address.
+The matching Keycloak client URLs are in `~/.config/research-infra/identity-client-urls.cutover.json`.
+
 ## 2. OpenShift reverse proxy (`deploy/openshift`) — prepared, not applied
 
 `render.py --env ~/.config/research-infra/openshift.env --out <dir>` (example:
 `openshift.env.example`; namespace, hostnames, Spark address/port/certificate name, digest-pinned
-images, replicas, optional Route source allowlist) writes:
+images, replicas, proxy resources, optional Route source allowlist) writes:
 
 - `nginx.conf` — the ConfigMap. The proxy listens on 8080 and serves probes on 8081. It connects with mutual TLS (`proxy_ssl_verify on`, `proxy_ssl_name`) and passes the router's `X-Forwarded-For` and WebSocket upgrades. It does not buffer and uses 3600 s timeouts.
 - `manifests.yaml`, containing:
@@ -67,12 +73,35 @@ images, replicas, optional Route source allowlist) writes:
   - a Service;
   - a NetworkPolicy that admits the router only;
   - three edge Routes with `timeout` and `timeout-tunnel` 3600 s, HSTS, no router cookie, `insecureEdgeTerminationPolicy: Redirect`.
-- `connectivity-test.yaml` — a one-shot Job that tests TCP, mutual TLS to the ingress health endpoint (it prints the egress address the Spark sees), refusal without a client certificate, and the three hostnames.
+- `connectivity-test.yaml` — a one-shot Job that tests TCP, mutual TLS to the ingress health endpoint (it prints the egress address the Spark sees), refusal without a client certificate, and the three hostnames. It needs the ingress already listening on the Spark address **with the egress address allowlisted**.
+- `egress-probe.yaml` (DEP-2) — a one-shot Job (three pods, spread over nodes) that opens bare TCP connections to the Spark's **existing SSH port** and closes them without authenticating. The Spark's sshd journal records each source address (`banner exchange: Connection from <address> port <port>: invalid format`). It needs no Secret, no new listener and no firewall change, and it runs **before** the allowlist exists.
+
+**Site values (DEP-2, dept-tcs):** one replica and one Service behind three Routes:
+`surtr-dept-tcs.apps.cloudapps.unc.edu` (Surtr), `jupyterhub-dept-tcs.apps.cloudapps.unc.edu`, and
+`research-auth-dept-tcs.apps.cloudapps.unc.edu` (Keycloak sign-in). Proxy resources: 100m/500m CPU,
+128Mi/256Mi memory. The namespace LimitRange requires container memory ≥ 120Mi and pod CPU ≥ 60m; the
+Jobs request 60m/120Mi. The Routes use the router's wildcard certificate (`*.apps.cloudapps.unc.edu`,
+InCommon, cluster-managed); the hostnames already resolve. The ingress PKI from DEP-1 is reused (server
+and client certificates valid to 2028-01-13, CA to 2029-03-16); its names do not depend on the public
+hostnames. The namespace's existing `allow-from-same-namespace` policy is additive: other pods in
+dept-tcs can also reach the proxy Service (equivalent to reaching the public Route).
+
+**Sequence (resolves the DEP-1 ordering problem: the allowlist needs the egress address, and the
+connectivity Job needs the allowlist):**
+
+1. Egress probe (no exposure): `oc apply -f egress-probe.yaml`; read the source addresses on the Spark with `journalctl -u ssh --since <start> | grep "banner exchange"`; `oc delete job ri-egress-probe`. One address means a stable egress. Several addresses (per-node egress) mean asking the cluster administrators for the egress range or an EgressIP. No TCP path to port 22 means asking for the campus path to `<port>` first.
+2. *(approval)* Ingress on the Spark address with that allowlist, and the Spark host firewall rule admitting only that CIDR to `<port>` (§1, `~/.config/research-infra/ingress.env.cutover`).
+3. Secret, ConfigMap and connectivity Job; `client=` must match step 1.
+4. `oc apply -f manifests.yaml`.
 
 ```bash
 python3 -I deploy/openshift/render.py --env ~/.config/research-infra/openshift.env --out ~/ocp-ri
+oc project dept-tcs
+oc apply -f ~/ocp-ri/egress-probe.yaml && oc wait --for=condition=complete job/ri-egress-probe --timeout=180s
+oc logs -l job-name=ri-egress-probe --prefix; journalctl -u ssh --since "-10min" --no-pager | grep "banner exchange"
+oc delete job ri-egress-probe
+# --- after approval of the ingress listener and allowlist (§1) ---
 P=~/.config/research-infra/ingress-pki
-oc project <namespace>
 oc create secret generic ri-proxy-upstream-tls --from-file=tls.crt=$P/client.crt \
    --from-file=tls.key=$P/client.key --from-file=ca.crt=$P/ca.crt
 oc create configmap ri-proxy-nginx --from-file=nginx.conf=~/ocp-ri/nginx.conf
@@ -123,6 +152,16 @@ In public mode the loopback development URLs no longer sign in, because the issu
 
 It is a **new deployment** with its own storage_id and MongoDB (`ri-dev-nas-storage`). The development deployment (local root) is not re-rooted. No root is ever changed beneath a populated database, and the synthetic INT data is not migrated.
 
+**Created 2026-12-12 (DEP-2):**
+
+- `~/.config/research-infra/demo-nas.env`, storage_id `38fff83a-c9bd-45af-98f3-1125f7321eba`, data UID 1000.
+- Root `/mnt/nas/research/research-infra/persistent` (directory `research-infra` 0700, uid 1000).
+- State and scratch under `~/.local/state/research-infra/demo-nas/`.
+- Containers `ri-dev-nas-storage-mongodb` and `ri-dev-nas-storage-api` (`ri-storage-api:0.5.2-int2`, pinned in the env; it is also the CLI default since DEP-2).
+- Host mount env `~/.config/research-infra/hostmount-nas.env`.
+- Spark Chat INT-1 (displayed as Surtr) uses a fresh application database, `spark_chat_int1_nas`, so historical conversations, whose file references belong to the development storage, are not carried over. `spark_chat_int1` is kept unchanged for rollback.
+- The development deployment (`ri-dev-storage-*`) keeps running, unused.
+
 **NAS findings:**
 
 - The export is NFSv3 with `sec=sys` and **no root squash**: root on this host reads and writes everything on the export. That is what the root host mount service needs. It is also a hardening item for the NAS owner: restrict the export to this host's address.
@@ -141,14 +180,26 @@ $S --env $N api client add spark-chat-int1 --application spark-chat-test --capab
 $S --env $N api client add jupyterhub-int2 --application jupyterhub-test --capability act_for_principals --peer-uid 1000
 $S --env $N api client add ri-nas-hostmount --capability read_mount_plans --capability read_events --peer-uid 0
 $S --env $N api client add ri-nas-ops --capability admin --capability read_events --peer-uid 1000
+docker restart ri-dev-nas-storage-api   # DEP-2 finding: the API's connection-level peer-uid set is only refreshed by an
+                                        # authenticated request; a client with a NEW peer uid (0, host mount) is refused
+                                        # ("connection_refused reason=peer_uid") until then
 ```
 
 **Switching the applications**:
 
-1. Stop the INT-2 notebook servers. They detach their views; homes persist.
-2. Rebind the host mount service: `sudo hostmount/deploy/install.sh install --env $N --storage-token <state>/storage/secrets/api-clients/ri-nas-hostmount.token --start`, then `sudo hostmount/deploy/install.sh client-add jupyterhub-int2 --peer-uid 1000 --token-file <INT2_HOSTMOUNT_TOKEN_FILE> --owner-uid 1000`.
-3. Point `INT1_STORAGE_SOCKET_DIR` and `INT1_STORAGE_TOKEN` (`~/.config/spark-chat-int1/compose.env`), and `INT2_STORAGE_SOCKET_DIR` and `INT2_STORAGE_TOKEN` (`~/.config/jupyterhub-int2/compose.env`), at `<state>/storage/api/run` and the new tokens.
-4. Recreate the Spark Chat API and the hub.
+1. Stop the INT-2 notebook servers (hub API `DELETE /hub/api/users/<name>/server`). The hub does not remove their views: the host mount service removes them after its idle period (600 s), or remove them at once with the application's own client (`DELETE /v1/views/<id>`). Homes persist.
+2. Rebind the host mount service. The env is the storage env plus the `RI_HOSTMOUNT_*` lines, with `RI_HOSTMOUNT_STORAGE_SOCKET` pointing at the NAS API socket:
+   ```bash
+   sudo cp -p /etc/research-infra/hostmount.env /etc/research-infra/hostmount.env.pre-dep2   # (and the token)
+   sudo hostmount/deploy/install.sh install --env ~/.config/research-infra/hostmount-nas.env \
+     --storage-token ~/.local/state/research-infra/demo-nas/state/storage/secrets/api-clients/ri-nas-hostmount.token
+   sudo systemctl restart ri-hostmount
+   ```
+   (`--start` before DEP-2 ran `enable --now`, which does not restart a running service; it now restarts.)
+   The application clients (`spark-chat-int1`, `jupyterhub-int2`) live in `/var/lib/research-infra/hostmount/clients.json` and survive the rebind: **no `client-add` is needed**. DEP-2 verified both, with their own tokens, before and after.
+3. Point `INT1_STORAGE_SOCKET_DIR` and `INT1_STORAGE_TOKEN` (`~/.config/spark-chat-int1/compose.env`), and `INT2_STORAGE_SOCKET_DIR` and `INT2_STORAGE_TOKEN` (`~/.config/jupyterhub-int2/compose.env`), at `<state>/storage/api/run` and the new tokens. Set `SPARKCHAT2_DATABASE=spark_chat_int1_nas` in `int1.env`. The previous files are kept as `*.pre-dep2`.
+4. Recreate the Spark Chat API and web (`--no-deps --no-build api web`) and the hub.
+5. Researchers sign in again before starting a server; the hub refuses to spawn for a stale sign-in.
 
 Research Personal folders and homes are provisioned on first use.
 
@@ -190,7 +241,7 @@ The accepted commits carry the tag `research-infra-integration-accepted-20261212
 
 | Step | Do | Undo |
 | --- | --- | --- |
-| 1 NAS storage | §4 create + switch | reinstall host mount with `dev.env`; restore the two compose.env files from backup; recreate api/hub (the dev deployment was never changed) |
+| 1 NAS storage (**done, DEP-2**) | §4 create + switch | stop INT-2 servers; `sudo hostmount/deploy/install.sh install --env ~/.config/research-infra/hostmount-dev.env --storage-token ~/.local/state/research-infra/dev/state/storage/secrets/api-clients/ri-dev-hostmount.token` and `sudo systemctl restart ri-hostmount`; copy back the three `*.pre-dep2` app env files; recreate api, web and hub (the dev deployment and `spark_chat_int1` were never changed). NAS files stay in place. |
 | 2 Public URLs | §3 | restore `dev.env`, `identity-client-urls.json`, `int1.env`, INT-2 `compose.env`; `ri-identity up`; recreate api/hub |
 | 3 Ingress public listener | §1 cutover values | restore `ingress.env`; `ri-ingress render && ri-ingress up` (back to loopback) or `ri-ingress down` |
 | 4 OpenShift | §2 | `oc delete -f manifests.yaml` (and ConfigMap, Secret) |

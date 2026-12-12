@@ -1,6 +1,14 @@
 # Current work
 
-## State (2026-12-12): DEP-1 final deployment preparation, cutover awaiting operator approval
+## State (2026-12-12): DEP-2 NAS deployment live, Surtr branding; external ingress awaiting approval
+
+- **NAS storage in use** (D-95): `ri-dev-nas-storage` (`demo-nas.env`), root `/mnt/nas/research/research-infra/persistent`. The host mount service is rebound (release `9746a74be768`). Spark Chat INT-1 (displayed as **Surtr**) and JupyterHub INT-2 are switched to it; INT-1 database `spark_chat_int1_nas`. Preserved state is in `~/.local/state/research-infra/dep2-preserve-20261212/`.
+- **Surtr branding** (D-96): spark-chat-v2 `d25da49`; images `:dep2-20261212`; Keycloak client display name.
+- **Acceptance** (`~/code/agent-reports/research-infra/DEP-2-evidence/`): live cross-application acceptance `deploy/acceptance/dep2_live.py` 30/30; browser single logout 36/36; production snapshot diff limited to the INT and NAS containers.
+- **OpenShift** (D-97): `openshift.env` for dept-tcs rendered to `~/ocp-ri`; server-side dry-run OK; egress probe Job prepared; **nothing applied**. Cutover copies `ingress.env.cutover` and `identity-client-urls.cutover.json` are prepared and inactive.
+- **Next (operator approval):** egress probe → ingress listener, allowlist and host firewall rule → connectivity Job → manifests → public identity mode → acceptance at the real URLs (`docs/DEPLOYMENT-DEP1.md` §2, §5).
+
+## State (2026-12-12): DEP-1 final deployment preparation (superseded by DEP-2 above)
 
 Runbooks: `docs/DEPLOYMENT-DEP1.md` (ingress, OpenShift, public URLs, NAS, cutover and rollback) and `docs/OPERATIONS.md`.
 Accepted integration tagged `research-infra-integration-accepted-20261212` in all three repositories, with images `:accepted-20261212`.

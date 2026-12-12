@@ -1,7 +1,7 @@
 # Operating the integrated demo (DEP-1)
 
 This page is for the operator of the researcher demo: Research Infrastructure identity and storage,
-Spark Chat (INT-1) and JupyterHub (INT-2). The account tool is `identity/bin/research-admin` (`$RA`
+Surtr (the Spark Chat INT-1 deployment, displayed as Surtr since DEP-2) and JupyterHub (INT-2). The account tool is `identity/bin/research-admin` (`$RA`
 below); its full runbook is in `identity/README.md`. No command here prints a password, except
 `--generate-password`, which prints it once.
 
@@ -45,13 +45,15 @@ Signing out of either application ends the research sign-on everywhere:
 | Component | Status | Start / update | Stop |
 | --- | --- | --- | --- |
 | Identity (Keycloak, PostgreSQL) | `identity/bin/ri-identity status` | `identity/bin/ri-identity up` | `identity/bin/ri-identity down` |
-| Storage (MongoDB, API) | `storage/bin/ri-storage api status` · `api health` | `storage/bin/ri-storage db up && storage/bin/ri-storage api up` | `storage/bin/ri-storage api down` |
+| Storage (MongoDB, API; NAS) | `storage/bin/ri-storage --env ~/.config/research-infra/demo-nas.env api status` · `api health` | `... db up && ... api up` | `... api down` |
 | Host mount service (root) | `systemctl status ri-hostmount` | `sudo systemctl start ri-hostmount` | `sudo systemctl stop ri-hostmount` (views stay mounted) |
-| Spark Chat INT-1 | `docker ps --filter name=spark-chat-int1` · `curl -s 127.0.0.1:18780/api/health` | `cd ~/code/spark-chat-v2 && docker compose -f deploy/int1.compose.yaml --env-file ~/.config/spark-chat-int1/compose.env up -d` | `... down` |
+| Surtr (Spark Chat INT-1) | `docker ps --filter name=spark-chat-int1` · `curl -s 127.0.0.1:18780/api/health` | `cd ~/code/spark-chat-v2 && docker compose -f deploy/int1.compose.yaml --env-file ~/.config/spark-chat-int1/compose.env up -d` | `... down` |
 | JupyterHub INT-2 | `curl -s 127.0.0.1:18000/hub/health` | `cd ~/code/jupyterhub && docker compose -f int2/compose.yaml --env-file ~/.config/jupyterhub-int2/compose.env up -d` | `... down` (notebook servers keep running); servers: admin page or `docker stop jupyterhub-int2-<user>` |
 | Restricted ingress | `deploy/ingress/ri-ingress --env ~/.config/research-infra/ingress.env status` | `... up` | `... down` |
 
-Storage commands take `--env ~/.config/research-infra/demo-nas.env` once the NAS deployment exists.
+**Since DEP-2 the applications use the NAS deployment.** Storage commands for it take
+`--env ~/.config/research-infra/demo-nas.env` (containers `ri-dev-nas-storage-*`). Without `--env`, they
+address the unused development deployment.
 
 Logs: `docker logs <container>`; `journalctl -u ri-hostmount`; `deploy/ingress/ri-ingress --env … logs`.
 
