@@ -69,7 +69,7 @@ services:
 
   api:
     # Built locally from storage/api.Dockerfile (base and wheels pinned by digest and hash).
-    image: ${RI_STORAGE_API_IMAGE:-ri-storage-api:0.5.0}
+    image: ${RI_STORAGE_API_IMAGE:-ri-storage-api:0.5.2-int2}
     container_name: ${RI_MONGODB_PROJECT}-api
     labels:
       org.research-infra.env: ${RI_ENVIRONMENT}

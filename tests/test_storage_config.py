@@ -26,9 +26,9 @@ class StorageConfig(unittest.TestCase):
         errors = [e.message for e in self.validator.iter_errors(config)]
         return config, errors or sc.cross_field_errors(config)
 
-    def test_the_three_examples_are_valid(self):
+    def test_the_examples_are_valid(self):
         self.assertEqual(set(self.envs), {"dgx-spark-nas.env.example", "workstation-local.env.example",
-                                          "dev-isolated.env.example"})
+                                          "dev-isolated.env.example", "dep1-demo-nas.env.example"})
         for name, env in self.envs.items():
             self.assertEqual(self.check(env)[1], [], name)
 

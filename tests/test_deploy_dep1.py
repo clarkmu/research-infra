@@ -165,5 +165,22 @@ class DeploymentClientUrls(unittest.TestCase):
         self.assertEqual(configure.load_deployment_urls(), {})
 
 
+class Dep2Pins(unittest.TestCase):
+    """DEP-2: the storage CLI's default API image is the current API version, and the application
+    client's display name (shown by Keycloak) is the Surtr brand while its clientId stays."""
+
+    def test_default_api_image_matches_service_version(self):
+        version = re.search(r'^SERVICE_VERSION = "([0-9.]+)"', (ROOT / "storage/research_storage/api.py").read_text(), re.M)[1]
+        cli = re.search(r'^API_IMAGE = "ri-storage-api:([^"]+)"', (ROOT / "storage/research_storage/cli.py").read_text(), re.M)[1]
+        compose = re.search(r"RI_STORAGE_API_IMAGE:-ri-storage-api:([^}]+)\}", (ROOT / "storage/compose.yaml").read_text())[1]
+        self.assertEqual(cli, compose)
+        self.assertTrue(cli == version or cli.startswith(version + "-"), (cli, version))
+
+    def test_client_display_names(self):
+        clients = {c["clientId"]: c for c in json.loads(configure.REALM_FILE.read_text())["clients"]}
+        self.assertEqual(clients["spark-chat-test"]["name"], "Surtr")
+        self.assertEqual(clients["jupyterhub-test"]["name"], "jupyterhub-test (synthetic)")
+
+
 if __name__ == "__main__":
     unittest.main()

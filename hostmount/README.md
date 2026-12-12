@@ -45,7 +45,7 @@ Spawner bind recipe (Docker): `--mount type=bind,src=<research_view>,dst=/resear
 
 ## Install, operate, roll back (operator, with approval)
 
-Prerequisites: storage API 0.5.0 running; a storage client for the service (`read_mount_plans`, `read_events`, peer uid 0):
+Prerequisites: storage API 0.5.2 (image `ri-storage-api:0.5.2-int2`) running; a storage client for the service (`read_mount_plans`, `read_events`, peer uid 0):
 
 ```sh
 storage/bin/ri-storage --env <env> api client add ri-<env>-hostmount --capability read_mount_plans --capability read_events --peer-uid 0

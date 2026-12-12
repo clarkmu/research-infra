@@ -13,7 +13,7 @@ differs, printing each change. 'ri-identity up' runs it after the service is hea
    migrated realm must end up identical, which the lifecycle test checks by fingerprint):
    * remove the per-application browser flows (the RI-1a gate, D-26) and their client bindings;
      authorization moves to the relying party (clients/oidc_rp.py, D-34);
-   * client and role descriptions as in the realm file;
+   * client display names (DEP-2) and client and role descriptions as in the realm file;
    * add the 'first broker login refuse' flow and make it the realm's first-broker-login flow;
    * realm attribute ri.realm.version = 2.
 2. The least-privilege admin client 'research-admin' (service account, client credentials):
@@ -159,6 +159,11 @@ def migrate(a: kc.Admin):
             rep["description"] = c["description"]
             a.call("PUT", f"{R}/clients/{rep['id']}", rep)
             change(f"client {c['clientId']}: description")
+        # DEP-2: the display name users see in Keycloak (spark-chat-test is shown as "Surtr").
+        if rep.get("name") != c["name"]:
+            rep["name"] = c["name"]
+            a.call("PUT", f"{R}/clients/{rep['id']}", rep)
+            change(f"client {c['clientId']}: display name {c['name']!r}")
         # INT-1: application redirect and post-logout URIs follow the realm file exactly, plus the
         # deployment's own URLs (DEP-1, RI_IDENTITY_CLIENT_URLS: public HTTPS hostnames).
         # DEP-1: back-channel logout (single logout) URL and session requirement, same sources.

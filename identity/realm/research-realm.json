@@ -75,7 +75,7 @@
   "clients": [
     {
       "clientId": "spark-chat-test",
-      "name": "spark-chat-test (synthetic)",
+      "name": "Surtr",
       "description": "SYNTHETIC test client for Spark Chat: relying party at 127.0.0.1:18101 (tests) and the INT-1 isolated Spark Chat integration (127.0.0.1:15180). Authorization is the relying party's role check (D-34).",
       "enabled": true,
       "protocol": "openid-connect",

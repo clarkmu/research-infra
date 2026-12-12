@@ -62,7 +62,7 @@ from .errors import StorageError
 STORAGE_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = STORAGE_DIR.parent
 COMPOSE = STORAGE_DIR / "compose.yaml"
-API_IMAGE = "ri-storage-api:0.5.0"
+API_IMAGE = "ri-storage-api:0.5.2-int2"
 COMPOSE_KEYCLOAK = STORAGE_DIR / "compose.keycloak.yaml"
 EXIT_OK, EXIT_ERROR, EXIT_CONFIG, EXIT_UNAVAILABLE, EXIT_REFUSED = 0, 1, 2, 3, 4
 
