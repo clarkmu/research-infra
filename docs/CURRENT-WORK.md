@@ -13,7 +13,11 @@
 - Host firewall: nftables table `inet ri_ingress` (unit `ri-ingress-firewall.service`, operator-installed): tcp 152.19.43.9:8443 only from the 51 production compute nodes (D-98); nothing else changed (ufw is installed but inactive and was left so).
 - `ri-dev-ingress` listens on 152.19.43.9:8443 (mutual TLS mandatory) and on the relay 10.240.9.1:18490; the loopback test listener 127.0.0.1:18443 is gone.
 - Verified: the Spark itself (even with a valid client certificate) and containers are dropped; SSH, the loopback applications and the back-channel relay work.
-- **Open:** from OpenShift, port 22 connects but 8443, 18443 and a closed port all time out (filtered before the host's sockets). Next: read the nft counters to tell a campus or department firewall from a host rule.
+- **Open, blocked upstream of the Spark:** from OpenShift, port 22 connects but 8443, 18443 and a closed port all time out.
+  - The allowlist accept counter stayed at 0 after about 66 SYNs from the allowlisted nodes.
+  - The drop counter (22) is too small to include them, so they never arrived.
+  - The host INPUT chain (policy ACCEPT) has only bridge-scoped rules.
+  - Needed: the campus/department network team opens tcp from 152.2.82.144–.212 (the D-98 addresses) to 152.19.43.9:8443. Then rerun the OpenShift reachability Job (TCP, server certificate, 400 without a client certificate).
 
 ### Post-demo TODO
 
