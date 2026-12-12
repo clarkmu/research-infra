@@ -44,7 +44,7 @@ from .outbox import new_event
 
 log = logging.getLogger("research_storage.api")
 
-SERVICE_VERSION = "0.5.0"
+SERVICE_VERSION = "0.5.2"
 MAX_PLAN_SHARES = 200   # folder shares planned per principal (RI-4)
 MAX_REFRESH = 50          # references re-verified for a recipient's path-addressed miss or listing
 MAX_MEMBERS = 500
@@ -114,6 +114,10 @@ def parse_identity(value: dict | None) -> fs.Pin | None:
         raise StorageError("invalid_request", "expected_identity") from None
 
 
+def raw_name(raw: bytes) -> str:
+    return raw.rsplit(b"/", 1)[-1].decode("utf-8", "replace")
+
+
 def clean_text(value: str, field: str, maximum: int, *, required: bool) -> str | None:
     if value is None:
         if required:
@@ -153,6 +157,8 @@ class StorageApi:
         self._binding = {"checked": False, "ok": False, "reason": "not_checked"}
         self.refs = refmod.References(engine, repo, relay, settings.storage_id,
                                       search_seconds=settings.ref_search_seconds)
+        from .principals import Directory
+        self.directory = Directory(source)              # INT-2: owner names in mount plans
         self.trash = lifecycle.TrashService(self)       # RI-3d
         self.uploads = lifecycle.UploadService(self)    # RI-3d
 
@@ -749,6 +755,72 @@ class StorageApi:
             time.sleep(0.005 * (attempt + 1))
         raise StorageError("concurrent_change", "membership changed concurrently")
 
+    def update_project(self, actor, project_id: str, name: str | None, description: str | None,
+                       expected_version: int | None = None) -> dict:
+        """INT-2: rename a project or edit its description (project owners). The project id, its
+        space and every grant are unchanged; a rename changes only the name shown in mount plans
+        (``Projects/<name>``), so members' views follow it within one reconciliation."""
+        require_pid(project_id, "project_id")
+        if name is None and description is None:
+            raise StorageError("invalid_request", "give name or description")
+        new_name = clean_text(name, "name", 120, required=True) if name is not None else None
+        new_description = clean_text(description, "description", 2000, required=False) if description is not None \
+            else None
+        for attempt in range(6):
+            project = self.access(actor, f"project:{project_id}", (), "edit").project
+            version = project["grants_version"]
+            if expected_version is not None and expected_version != version:
+                raise StorageError("concurrent_change", "grants_version")
+            changes, unset, detail = {}, (), {}
+            if new_name is not None and new_name != project["name"]:
+                changes["name"] = new_name
+                detail["previous_name"] = project["name"]
+            if description is not None and (new_description or "") != project.get("description", ""):
+                if new_description:
+                    changes["description"] = new_description
+                else:
+                    unset = ("description",)
+                detail["description_changed"] = True
+            if not changes and not unset:
+                return self.project_doc(project)   # idempotent
+            event = new_event("project.updated", actor=actor.event_actor(),
+                              principals=[m["principal_id"] for m in project["members"]],
+                              subject={"project_id": project_id, "space_id": project["space_id"]},
+                              detail={**detail, "grants_version": version + 1})
+            if self.repo.cas_project(project_id, version, changes, unset, [event]):
+                self.relay.flush_quietly("projects", project_id)
+                return self.project_doc(self.repo.get_project(project_id))
+            time.sleep(0.005 * (attempt + 1))
+        raise StorageError("concurrent_change", "project changed concurrently")
+
+    # -- people directory (INT-2) -------------------------------------------------------------------
+    def people(self, actor, query: str | None, username: str | None, principal_ids: list[str] | None,
+               limit: int) -> dict:
+        """Eligible principals (active, with some research application's ``user`` role) for an
+        active acting principal: principal id, username and display name only."""
+        if not 1 <= limit <= 50:
+            raise StorageError("invalid_request", "limit")
+        if sum(x is not None for x in (query, username, principal_ids)) > 1:
+            raise StorageError("invalid_request", "give one of q, username, principal_id")
+        if query is not None and not re.fullmatch(r"[a-z0-9._-]{1,32}", query):
+            raise StorageError("invalid_request", "q")
+        if username is not None and not re.fullmatch(r"[a-z][a-z0-9._-]{1,31}", username):
+            raise StorageError("invalid_request", "username")
+        if principal_ids is not None:
+            if not 1 <= len(principal_ids) <= 50:
+                raise StorageError("invalid_request", "principal_id")
+            for pid in principal_ids:
+                require_pid(pid)
+        if self.source is None or not hasattr(self.source, "people"):
+            raise StorageError("principal_status_unavailable", "no_directory")
+        from .principals import SourceUnavailable
+        try:
+            people = self.source.people(query=query, username=username,
+                                        principal_ids=set(principal_ids) if principal_ids else None, limit=limit)
+        except SourceUnavailable as exc:
+            raise StorageError("principal_status_unavailable", f"source:{exc}") from None
+        return {"people": people}
+
     def set_archived(self, actor, project_id: str, archived: bool) -> dict:
         require_pid(project_id, "project_id")
         for attempt in range(6):
@@ -962,7 +1034,8 @@ class StorageApi:
             shares = [s for s in self.repo.shares_to(principal_id) if s["state"] == "active" and s.get("ref_id")
                       and s.get("kind") == "folder" and s.get("identity_binding") == "ref"]
             refs = self.repo.get_refs([s["ref_id"] for s in shares])
-            for share in shares[:MAX_PLAN_SHARES]:
+            usable = []
+            for share in sorted(shares, key=lambda s: s["share_id"])[:MAX_PLAN_SHARES]:
                 ref = refs.get(share["ref_id"])
                 owner = share["owner_principal_id"]
                 if (ref is None or ref["state"] != "active" or ref["kind"] != "directory"
@@ -976,9 +1049,25 @@ class StorageApi:
                         raise
                     continue                             # unusable or unprovable: not mounted
                 raw = unb64(ref["last_path"]["raw"])
-                if not raw:
-                    continue
-                entry(unique(f"Shared/{owner}", raw.rsplit(b"/", 1)[-1].decode("utf-8", "replace")), ref["space_id"],
+                if raw:
+                    usable.append((share, ref, raw))
+            # INT-2: Shared/<owner username>/<folder>. Names are presentation only (the entry's
+            # source and identity are what is mounted); collisions get " (2)", " (3)", … in a
+            # deterministic order: owners by (name, principal id), folders by (name, share id).
+            owners = sorted({s["owner_principal_id"] for s, _, _ in usable})
+            names = self.directory.usernames(owners)
+            labels, taken = {}, set()
+            for owner in sorted(owners, key=lambda o: (names.get(o) or o, o)):
+                base = mount_name(names.get(owner) or owner)[:56]
+                label, n = base, 1
+                while label in taken:
+                    n += 1
+                    label = f"{base} ({n})"
+                taken.add(label)
+                labels[owner] = label
+            for share, ref, raw in sorted(usable, key=lambda u: (labels[u[0]["owner_principal_id"]],
+                                                                 raw_name(u[2]), u[0]["share_id"])):
+                entry(unique(f"Shared/{labels[share['owner_principal_id']]}", raw_name(raw)), ref["space_id"],
                       raw, ref["identity"], "ro", ["ro", "nosuid", "nodev", "nosymfollow"],
                       {"kind": "folder_share", "share_id": share["share_id"]})
         return plan

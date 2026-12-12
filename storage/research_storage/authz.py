@@ -52,7 +52,7 @@ from .metadata import unb64
 READ_ACTIONS = frozenset({"list", "metadata", "read"})
 WRITE_ACTIONS = frozenset({"create", "rename", "remove"})
 SHARE_ACTIONS = frozenset({"share"})
-PROJECT_ADMIN_ACTIONS = frozenset({"manage_members", "archive"})
+PROJECT_ADMIN_ACTIONS = frozenset({"manage_members", "archive", "edit"})
 ACTIONS = READ_ACTIONS | WRITE_ACTIONS | SHARE_ACTIONS | PROJECT_ADMIN_ACTIONS
 
 _RANK = {"owner": 4, "project_owner": 4, "project_member": 3, "share": 1}

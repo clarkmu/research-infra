@@ -25,6 +25,12 @@ account carrying the immutable ``principal_id`` attribute, ``enabled`` as the st
 directly assigned client roles as application access (an application id is the Keycloak
 ``clientId``). Mirror entries record ``source: identity-service``. Two accounts with one
 ``principal_id``, or any unexpected answer, fail closed (``SourceUnavailable``).
+
+**People directory (INT-2).** Both sources also answer ``people(...)``: the eligible principals
+(active, with some application's ``user`` role) as ``{principal_id, username, display_name}``,
+so applications can find sharing recipients and project members who never signed in to them,
+and mount plans can name shared folders by their owner's username. Nothing else is exposed
+(no e-mail, roles, account type or Keycloak ids). ``Directory`` caches names for mount plans.
 """
 from __future__ import annotations
 
@@ -46,6 +52,22 @@ from .metadata import HEX32, iso, now, parse_iso
 APP_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 DEFAULT_MAX_AGE = 60
+USERNAME_RE = re.compile(r"^[a-z][a-z0-9._-]{1,31}$")
+NAME_MAX = 100
+DIRECTORY_MAX = 50
+
+
+def _person(pid: str, username, first=None, last=None) -> dict | None:
+    """A directory entry, or None when the identity is not presentable."""
+    if not HEX32.fullmatch(pid or "") or not isinstance(username, str) or not USERNAME_RE.fullmatch(username):
+        return None
+    name = " ".join(p.strip() for p in (first, last) if isinstance(p, str) and p.strip())[:NAME_MAX]
+    return {"principal_id": pid, "username": username, "display_name": name or username}
+
+
+def _eligible(record: dict | None) -> bool:
+    return bool(record and record.get("status") == "active"
+                and any("user" in roles for roles in (record.get("applications") or {}).values()))
 
 
 class SourceUnavailable(Exception):
@@ -62,7 +84,7 @@ def validate_registry(document) -> dict:
     for pid, record in principals.items():
         if not HEX32.fullmatch(pid):
             raise ValueError("principal ids are 32 lowercase hex")
-        if not isinstance(record, dict) or not set(record) <= {"status", "applications", "note"}:
+        if not isinstance(record, dict) or not set(record) <= {"status", "applications", "note", "username", "name"}:
             raise ValueError(f"{pid}: unexpected fields")
         if record.get("status") not in ("active", "disabled"):
             raise ValueError(f"{pid}: status must be active or disabled")
@@ -71,6 +93,8 @@ def validate_registry(document) -> dict:
                 APP_RE.fullmatch(a) and isinstance(r, list) and all(isinstance(x, str) and ROLE_RE.fullmatch(x) for x in r)
                 for a, r in apps.items()):
             raise ValueError(f"{pid}: invalid applications")
+        if "username" in record and not (isinstance(record["username"], str) and USERNAME_RE.fullmatch(record["username"])):
+            raise ValueError(f"{pid}: invalid username")
     return principals
 
 
@@ -83,7 +107,7 @@ class SyntheticSource:
     def __init__(self, path: str):
         self.path = path
 
-    def fetch(self, principal_id: str) -> dict | None:
+    def _read(self) -> dict:
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
@@ -98,10 +122,32 @@ class SyntheticSource:
             raise
         except (OSError, ValueError) as exc:
             raise SourceUnavailable(type(exc).__name__) from None
-        record = principals.get(principal_id)
+        return principals
+
+    def fetch(self, principal_id: str) -> dict | None:
+        record = self._read().get(principal_id)
         if record is None:
             return None
         return {"status": record["status"], "applications": record.get("applications", {})}
+
+    def people(self, *, query: str | None = None, username: str | None = None,
+               principal_ids=None, limit: int = DIRECTORY_MAX) -> list[dict]:
+        out = []
+        for pid, record in sorted(self._read().items(), key=lambda kv: kv[1].get("username") or kv[0]):
+            if not _eligible(record) or "username" not in record:
+                continue
+            if principal_ids is not None and pid not in principal_ids:
+                continue
+            if username is not None and record["username"] != username:
+                continue
+            if query and query not in record["username"]:
+                continue
+            person = _person(pid, record["username"], record.get("name"))
+            if person:
+                out.append(person)
+            if len(out) >= limit:
+                break
+        return out
 
     def check(self) -> str | None:
         """Health: None when readable, else a content-free reason."""
@@ -184,7 +230,11 @@ class KeycloakSource:
         user = users[0]
         if not isinstance(user.get("id"), str) or not re.fullmatch(r"[0-9a-f-]{36}", user["id"]):
             raise SourceUnavailable("user_id")
-        mappings = self._request("GET", f"{admin}/users/{user['id']}/role-mappings", token=token)
+        applications = self._applications(admin, token, user["id"])
+        return {"status": "active" if user.get("enabled") is True else "disabled", "applications": applications}
+
+    def _applications(self, admin: str, token: str, user_id: str) -> dict:
+        mappings = self._request("GET", f"{admin}/users/{user_id}/role-mappings", token=token)
         applications = {}
         for client, mapping in ((mappings or {}).get("clientMappings") or {}).items():
             if not APP_RE.fullmatch(client):
@@ -193,7 +243,52 @@ class KeycloakSource:
                             and isinstance(r.get("name"), str) and ROLE_RE.fullmatch(r["name"])})
             if roles:
                 applications[client] = roles
-        return {"status": "active" if user.get("enabled") is True else "disabled", "applications": applications}
+        return applications
+
+    def people(self, *, query: str | None = None, username: str | None = None,
+               principal_ids=None, limit: int = DIRECTORY_MAX) -> list[dict]:
+        """Eligible principals (enabled, holding some application's ``user`` role). ``query``
+        matches a substring of the username only (never e-mail or names); ``username`` is exact;
+        ``principal_ids`` looks up known principals. At most ``limit`` entries."""
+        admin = f"{self.url}/admin/realms/{self.realm}"
+        token = self._bearer()
+        if principal_ids is not None:
+            users = []
+            for pid in sorted(set(principal_ids))[:DIRECTORY_MAX]:
+                if HEX32.fullmatch(pid or ""):
+                    users += self._request("GET", f"{admin}/users?" + urllib.parse.urlencode(
+                        {"q": f"principal_id:{pid}", "exact": "true", "briefRepresentation": "false", "max": "3"}),
+                        token=token) or []
+        elif username is not None:
+            users = self._request("GET", f"{admin}/users?" + urllib.parse.urlencode(
+                {"username": username, "exact": "true", "briefRepresentation": "false", "max": "2"}), token=token)
+        else:
+            params = {"briefRepresentation": "false", "enabled": "true", "max": str(min(200, limit * 4))}
+            if query:
+                params["username"] = query
+            users = self._request("GET", f"{admin}/users?" + urllib.parse.urlencode(params), token=token)
+        if not isinstance(users, list):
+            raise SourceUnavailable("users_response")
+        out, seen = [], set()
+        for user in sorted((u for u in users if isinstance(u, dict)), key=lambda u: str(u.get("username"))):
+            pids = (user.get("attributes") or {}).get("principal_id")
+            if not (isinstance(pids, list) and len(pids) == 1) or user.get("enabled") is not True:
+                continue
+            pid = pids[0]
+            if pid in seen or not isinstance(user.get("id"), str) or not re.fullmatch(r"[0-9a-f-]{36}", user["id"]):
+                continue
+            if username is not None and user.get("username") != username:
+                continue
+            if principal_ids is not None and pid not in principal_ids:
+                continue
+            record = {"status": "active", "applications": self._applications(admin, token, user["id"])}
+            person = _person(pid, user.get("username"), user.get("firstName"), user.get("lastName"))
+            if person and _eligible(record):
+                seen.add(pid)
+                out.append(person)
+            if len(out) >= limit:
+                break
+        return out
 
     def check(self) -> str | None:
         try:
@@ -283,3 +378,32 @@ class StatusVerifier:
         if not HEX32.fullmatch(principal_id or ""):
             raise StorageError("invalid_request", "principal_id")
         return self.repo.delete_status(principal_id)
+
+
+class Directory:
+    """Usernames for presentation (mount-plan folder names), cached per principal for ``ttl``
+    seconds. The last known name is kept while the source is unavailable, so a short identity
+    outage does not rename (and so remount) shared folders; an unknown name is None."""
+
+    def __init__(self, source, ttl: float = 300.0, clock: Callable[[], float] = time.monotonic):
+        self.source, self.ttl, self.clock = source, ttl, clock
+        self._names: dict[str, tuple[float, str | None]] = {}
+        self._lock = threading.Lock()
+
+    def usernames(self, principal_ids) -> dict:
+        now_ = self.clock()
+        with self._lock:
+            due = sorted({p for p in principal_ids if p not in self._names or now_ - self._names[p][0] > self.ttl})
+        if due and self.source is not None and hasattr(self.source, "people"):
+            try:
+                found = {}
+                for i in range(0, len(due), DIRECTORY_MAX):
+                    found.update({p["principal_id"]: p["username"] for p in self.source.people(
+                        principal_ids=set(due[i:i + DIRECTORY_MAX]), limit=DIRECTORY_MAX)})
+                with self._lock:
+                    for pid in due:
+                        self._names[pid] = (now_, found.get(pid))
+            except SourceUnavailable:
+                pass
+        with self._lock:
+            return {p: (self._names.get(p) or (0, None))[1] for p in principal_ids}

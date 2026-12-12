@@ -10,7 +10,7 @@
     "type": {
       "enum": [
         "principal.disabled", "principal.enabled", "application_access.changed",
-        "project.member_added", "project.member_removed", "project.role_changed", "project.archived", "project.unarchived",
+        "project.member_added", "project.member_removed", "project.role_changed", "project.archived", "project.unarchived", "project.updated",
         "share.created", "share.revoked", "share.suspended", "share.resumed",
         "item.trashed", "item.restored", "item.purged",
         "ref.created", "ref.relocated", "ref.suspended", "ref.missing", "ref.reconfirmed",

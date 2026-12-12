@@ -80,6 +80,12 @@ class ProjectCreate(Strict):
     description: Optional[str] = Field(default=None, max_length=10000)
 
 
+class ProjectUpdate(Strict):
+    name: Optional[str] = Field(default=None, max_length=1000)
+    description: Optional[str] = Field(default=None, max_length=10000)
+    expected_grants_version: Optional[int] = Field(default=None, ge=1)
+
+
 class MemberChange(Strict):
     principal_id: str = Field(pattern=HEX32)
     role: Literal["owner", "member", "removed"]
@@ -406,6 +412,24 @@ def create_app(service: core.StorageApi, clients) -> FastAPI:
     def get_project(request: Request, project_id: str, actor=Depends(actor_dep)):
         only_query(request, set())
         return ok(service.get_project(actor, project_id))
+
+    @app.patch("/v1/projects/{project_id}")
+    def update_project(request: Request, project_id: str, body: ProjectUpdate, actor=Depends(actor_dep)):
+        only_query(request, set())
+        return ok(service.update_project(actor, project_id, body.name, body.description, body.expected_grants_version))
+
+    # -- people (INT-2) ------------------------------------------------------------------------
+    @app.get("/v1/people")
+    def people(request: Request, actor=Depends(actor_dep)):
+        params = request.query_params
+        if set(params.keys()) - {"q", "username", "principal_id", "limit"} or any(
+                len(params.getlist(k)) > 1 for k in params.keys() if k != "principal_id"):
+            raise StorageError("invalid_request", "unexpected query parameter")
+        limit = params.get("limit", "50")
+        if not re.fullmatch(r"[0-9]{1,2}", limit):
+            raise StorageError("invalid_request", "limit")
+        ids = params.getlist("principal_id") or None
+        return ok(service.people(actor, params.get("q"), params.get("username"), ids, int(limit)))
 
     @app.put("/v1/projects/{project_id}/members")
     def set_members(request: Request, project_id: str, body: MembersBody, actor=Depends(actor_dep)):

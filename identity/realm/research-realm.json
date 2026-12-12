@@ -166,7 +166,7 @@
     {
       "clientId": "jupyterhub-test",
       "name": "jupyterhub-test (synthetic)",
-      "description": "SYNTHETIC test client standing in for JupyterHub (RI-1a/RI-1b). Not an application integration; nothing listens on its redirect URI. Authorization is the relying party's role check (clients/oidc_rp.py, decision D-34).",
+      "description": "SYNTHETIC test client for JupyterHub: RI-1a/RI-1b tests (18102) and the isolated INT-2 hub (127.0.0.1:18000). Authorization is the relying party's role check (clients/oidc_rp.py, D-34).",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -181,12 +181,13 @@
       "fullScopeAllowed": false,
       "baseUrl": "http://127.0.0.1:18102/",
       "redirectUris": [
-        "http://127.0.0.1:18102/hub/oauth_callback"
+        "http://127.0.0.1:18102/hub/oauth_callback",
+        "http://127.0.0.1:18000/hub/oauth_callback"
       ],
       "webOrigins": [],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://127.0.0.1:18102/",
+        "post.logout.redirect.uris": "http://127.0.0.1:18102/##http://127.0.0.1:18000/hub/login",
         "oauth2.device.authorization.grant.enabled": "false",
         "oidc.ciba.grant.enabled": "false",
         "standard.token.exchange.enabled": "false",

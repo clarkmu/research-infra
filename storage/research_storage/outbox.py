@@ -33,7 +33,7 @@ from .metadata import iso, new_hex32
 
 log = logging.getLogger("research_storage.outbox")
 
-TYPES = frozenset({"project.member_added", "project.member_removed", "project.role_changed", "project.archived",
+TYPES = frozenset({"project.member_added", "project.member_removed", "project.role_changed", "project.archived", "project.updated",
                    "project.unarchived", "share.created", "share.revoked", "share.suspended",
                    # RI-3c: references and the shares bound to them
                    "share.resumed", "ref.created", "ref.relocated", "ref.suspended", "ref.missing",

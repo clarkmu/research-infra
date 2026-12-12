@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: research-storage internal API
-  version: 0.5.0
+  version: 0.5.2
   description: |
     Internal API of the research storage service. Operations without x-milestone are
     IMPLEMENTED (RI-3b, RI-3c, RI-3d; storage/research_storage/httpapi.py); operations marked
@@ -289,6 +289,51 @@ paths:
       parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
       responses:
         '200': {description: Project (members only; others get 404), content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      tags: [projects]
+      operationId: updateProject
+      summary: Rename a project or edit its description (owners only; INT-2)
+      description: The project id, its space and all grants are unchanged. A rename changes only the name shown in mount plans (Projects/<name>). Emits project.updated and increments grants_version; an unchanged request is a no-op. An empty description removes it.
+      parameters: [{$ref: '#/components/parameters/Principal'}, {$ref: '#/components/parameters/ProjectId'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, minProperties: 1, additionalProperties: false, properties: {name: {type: string, maxLength: 1000}, description: {type: string, maxLength: 10000}, expected_grants_version: {type: integer, minimum: 1}}}}}
+      responses:
+        '200': {description: Updated project, content: {application/json: {schema: {$ref: '../schemas/project.schema.json'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/people:
+    get:
+      tags: [people]
+      operationId: listPeople
+      summary: People directory (INT-2)
+      description: Eligible principals (active, holding some research application's user role) for choosing share recipients and project members, including people who never signed in to the calling application. Only principal_id, username and display_name are returned (no e-mail, roles or account attributes). q matches a substring of the username only; username is exact; principal_id (repeatable, at most 50) looks up known principals. One filter at most.
+      parameters:
+        - {$ref: '#/components/parameters/Principal'}
+        - {name: q, in: query, required: false, schema: {type: string, pattern: '^[a-z0-9._-]{1,32}$'}}
+        - {name: username, in: query, required: false, schema: {type: string, pattern: '^[a-z][a-z0-9._-]{1,31}$'}}
+        - {name: principal_id, in: query, required: false, schema: {type: array, maxItems: 50, items: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}}, style: form, explode: true}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 50, default: 50}}
+      responses:
+        '200':
+          description: Matching people
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [people]
+                additionalProperties: false
+                properties:
+                  people:
+                    type: array
+                    items:
+                      type: object
+                      required: [principal_id, username, display_name]
+                      additionalProperties: false
+                      properties:
+                        principal_id: {$ref: '../schemas/common.schema.json#/$defs/principal_id'}
+                        username: {type: string, pattern: '^[a-z][a-z0-9._-]{1,31}$'}
+                        display_name: {type: string, maxLength: 100}
         default: {$ref: '#/components/responses/Error'}
   /v1/projects/{project_id}/members:
     put:
