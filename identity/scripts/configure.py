@@ -92,9 +92,60 @@ def q(s):
 
 # --------------------------------------------------------------------------- 1. realm migration
 
+URL_KEYS = ("redirectUris", "post.logout.redirect.uris", "backchannel.logout.url")
+
+
+def load_deployment_urls() -> dict:
+    """DEP-1: optional JSON file named by RI_IDENTITY_CLIENT_URLS in the env file, for the URLs that
+    depend on where a deployment is published (they are never committed):
+
+        {"spark-chat-test": {"redirectUris": ["https://chat.example.edu/api/auth/oidc/callback"],
+                             "post.logout.redirect.uris": ["https://chat.example.edu/"],
+                             "backchannel.logout.url": "http://10.240.9.1:18490/spark-chat/backchannel-logout"}}
+
+    redirectUris and post-logout URIs are added to the realm file's; a back-channel logout URL
+    replaces the realm file's. Only https redirect URIs are accepted here (loopback ones belong in
+    the realm file), and only known clients."""
+    env_file = os.environ.get("RI_ENV_FILE")
+    path = kc.read_env(Path(env_file)).get("RI_IDENTITY_CLIENT_URLS") if env_file else None
+    if not path:
+        return {}
+    doc = json.loads(Path(path).read_text())
+    known = {c["clientId"] for c in json.loads(REALM_FILE.read_text())["clients"]}
+    for client_id, urls in doc.items():
+        if client_id not in known or not isinstance(urls, dict) or set(urls) - set(URL_KEYS):
+            raise SystemExit(f"RI_IDENTITY_CLIENT_URLS: unknown client or key in {client_id!r}")
+        for u in urls.get("redirectUris", []) + urls.get("post.logout.redirect.uris", []):
+            if not isinstance(u, str) or not u.startswith("https://") or "*" in u:
+                raise SystemExit(f"RI_IDENTITY_CLIENT_URLS: {client_id}: only exact https URLs ({u!r})")
+        bc = urls.get("backchannel.logout.url")
+        if bc is not None and (not isinstance(bc, str) or not bc.startswith(("http://", "https://"))):
+            raise SystemExit(f"RI_IDENTITY_CLIENT_URLS: {client_id}: bad back-channel logout URL")
+    return doc
+
+
+def client_urls(c: dict, deployment: dict) -> dict:
+    """The redirect URIs and URL attributes a client must have: realm file plus deployment file."""
+    extra = deployment.get(c["clientId"], {})
+    attrs = c.get("attributes", {})
+    redirects = list(dict.fromkeys(list(c["redirectUris"]) + list(extra.get("redirectUris", []))))
+    out = {}
+    logout = [u for u in (attrs.get("post.logout.redirect.uris") or "").split("##") if u]
+    logout = list(dict.fromkeys(logout + list(extra.get("post.logout.redirect.uris", []))))
+    if logout:
+        out["post.logout.redirect.uris"] = "##".join(logout)
+    bc = extra.get("backchannel.logout.url", attrs.get("backchannel.logout.url"))
+    if bc:
+        out["backchannel.logout.url"] = bc
+        out["backchannel.logout.session.required"] = "true"
+        out["backchannel.logout.revoke.offline.tokens"] = "false"
+    return {"redirectUris": redirects, "attributes": out}
+
+
 def migrate(a: kc.Admin):
     R = kc.REALM
     desired = json.loads(REALM_FILE.read_text())
+    deployment_urls = load_deployment_urls()
     assert desired["attributes"]["ri.realm.version"] == REALM_VERSION
     flows = {f["alias"]: f for f in a.get(f"{R}/authentication/flows")}
     for c in desired["clients"]:
@@ -108,15 +159,20 @@ def migrate(a: kc.Admin):
             rep["description"] = c["description"]
             a.call("PUT", f"{R}/clients/{rep['id']}", rep)
             change(f"client {c['clientId']}: description")
-        # INT-1: application redirect and post-logout URIs follow the realm file exactly.
-        want_logout = c.get("attributes", {}).get("post.logout.redirect.uris")
-        if sorted(rep.get("redirectUris", [])) != sorted(c["redirectUris"]) or \
-                rep.get("attributes", {}).get("post.logout.redirect.uris") != want_logout:
-            rep["redirectUris"] = list(c["redirectUris"])
-            if want_logout is not None:
-                rep.setdefault("attributes", {})["post.logout.redirect.uris"] = want_logout
+        # INT-1: application redirect and post-logout URIs follow the realm file exactly, plus the
+        # deployment's own URLs (DEP-1, RI_IDENTITY_CLIENT_URLS: public HTTPS hostnames).
+        # DEP-1: back-channel logout (single logout) URL and session requirement, same sources.
+        want = client_urls(c, deployment_urls)
+        live_attrs = rep.get("attributes", {})
+        if sorted(rep.get("redirectUris", [])) != sorted(want["redirectUris"]) or any(
+                live_attrs.get(k) != v for k, v in want["attributes"].items()) or \
+                rep.get("frontchannelLogout") is not False:
+            rep["redirectUris"] = list(want["redirectUris"])
+            rep["frontchannelLogout"] = False
+            rep.setdefault("attributes", {}).update(want["attributes"])
             a.call("PUT", f"{R}/clients/{rep['id']}", rep)
-            change(f"client {c['clientId']}: redirect URIs {c['redirectUris']}")
+            change(f"client {c['clientId']}: redirect URIs {want['redirectUris']}, "
+                   f"back-channel logout {want['attributes'].get('backchannel.logout.url') or '(none)'}")
         for role in desired["roles"]["client"][c["clientId"]]:
             live = a.get(f"{R}/clients/{rep['id']}/roles/{q(role['name'])}")
             if live.get("description") != role["description"]:

@@ -26,6 +26,12 @@ Checks (contract ``token-claims`` and ``application-access``):
   * role ``user`` in ``resource_access.<client_id>.roles``; ``admin`` is reported separately and
     is only meaningful together with ``user``;
   * with both tokens: the access token belongs to the same ``sub`` and ``principal_id``.
+
+Single logout (DEP-1): ``verify_logout_token`` checks an OIDC Back-Channel Logout token that the
+identity service POSTs to the application when a single sign-on session ends (logout in any
+application, administrator logout, account disabled with session termination). The application
+then ends its own sessions for that ``sid`` (or, without ``sid``, for that ``sub``). The grant
+records ``sid`` so sessions can be found.
 """
 from __future__ import annotations
 
@@ -38,7 +44,9 @@ import time
 from dataclasses import dataclass, field
 
 __all__ = ["RelyingParty", "ApplicationGrant", "TokenInvalid", "AccessDenied", "verify_jwt",
-           "app_authorized", "app_admin"]
+           "verify_logout_token", "LogoutRequest", "app_authorized", "app_admin"]
+
+BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
 
 PRINCIPAL_ID = re.compile(r"^[0-9a-f]{32}$")
 _SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -65,6 +73,7 @@ class ApplicationGrant:
     username: str
     roles: tuple = field(default_factory=tuple)
     expires_at: int = 0
+    sid: str = ""          # the identity service's single sign-on session id ('' when absent)
 
     @property
     def is_admin(self) -> bool:
@@ -85,9 +94,8 @@ def _rsa_verify(n: int, e: int, message: bytes, signature: bytes) -> bool:
     return hmac.compare_digest(em, expected)
 
 
-def verify_jwt(token: str, *, keys, issuer: str, audience: str, nonce: str | None = None,
-               now: float | None = None, leeway: int = 30, typ: str | None = None) -> dict:
-    """Verify signature and standard claims. Returns the payload or raises TokenInvalid."""
+def _verify_signed(token: str, *, keys, issuer: str, audience: str) -> dict:
+    """RS256 signature, issuer, audience and azp. Returns the payload or raises TokenInvalid."""
     try:
         h64, p64, s64 = token.split(".")
         header, payload = json.loads(_b64url_decode(h64)), json.loads(_b64url_decode(p64))
@@ -106,7 +114,6 @@ def verify_jwt(token: str, *, keys, issuer: str, audience: str, nonce: str | Non
     e = int.from_bytes(_b64url_decode(key["e"]), "big")
     if not _rsa_verify(n, e, f"{h64}.{p64}".encode(), signature):
         raise TokenInvalid("bad signature")
-    now = time.time() if now is None else now
     if payload.get("iss") != issuer:
         raise TokenInvalid(f"issuer {payload.get('iss')!r} != {issuer!r}")
     aud = payload.get("aud")
@@ -117,6 +124,14 @@ def verify_jwt(token: str, *, keys, issuer: str, audience: str, nonce: str | Non
         raise TokenInvalid("multiple audiences and azp is not this client")
     if "azp" in payload and payload["azp"] != audience:
         raise TokenInvalid(f"token was issued to {payload['azp']!r}, not this client")
+    return payload
+
+
+def verify_jwt(token: str, *, keys, issuer: str, audience: str, nonce: str | None = None,
+               now: float | None = None, leeway: int = 30, typ: str | None = None) -> dict:
+    """Verify signature and standard claims. Returns the payload or raises TokenInvalid."""
+    payload = _verify_signed(token, keys=keys, issuer=issuer, audience=audience)
+    now = time.time() if now is None else now
     if typ is not None and payload.get("typ") != typ:
         raise TokenInvalid(f"token type {payload.get('typ')!r}, expected {typ!r}")
     if not isinstance(payload.get("exp"), int) or now > payload["exp"] + leeway:
@@ -128,6 +143,43 @@ def verify_jwt(token: str, *, keys, issuer: str, audience: str, nonce: str | Non
     if nonce is not None and payload.get("nonce") != nonce:
         raise TokenInvalid("nonce mismatch")
     return payload
+
+
+@dataclass(frozen=True)
+class LogoutRequest:
+    """A verified back-channel logout: end this application's sessions for ``sid`` (or ``sub``)."""
+    sub: str
+    sid: str
+    jti: str
+    issued_at: int
+
+
+def verify_logout_token(token: str, *, keys, issuer: str, audience: str, now: float | None = None,
+                        leeway: int = 30, max_age: int = 300) -> LogoutRequest:
+    """OpenID Connect Back-Channel Logout 1.0, section 2.6: signature, ``iss``, ``aud``, ``iat`` not
+    older than ``max_age`` (nor in the future), ``exp`` if present, the back-channel logout event,
+    no ``nonce``, and ``sid`` or ``sub``. Raises TokenInvalid."""
+    payload = _verify_signed(token, keys=keys, issuer=issuer, audience=audience)
+    now = time.time() if now is None else now
+    iat = payload.get("iat")
+    if not isinstance(iat, int) or iat > now + leeway or iat < now - max_age - leeway:
+        raise TokenInvalid("logout token iat missing, in the future or too old")
+    if "exp" in payload and (not isinstance(payload["exp"], int) or now > payload["exp"] + leeway):
+        raise TokenInvalid("logout token expired")
+    events = payload.get("events")
+    if not isinstance(events, dict) or not isinstance(events.get(BACKCHANNEL_LOGOUT_EVENT), dict):
+        raise TokenInvalid("not a back-channel logout token")
+    if "nonce" in payload:
+        raise TokenInvalid("a logout token must not carry a nonce")
+    if payload.get("typ") not in (None, "Logout", "logout+jwt"):
+        raise TokenInvalid(f"token type {payload.get('typ')!r} is not a logout token")
+    sub, sid = payload.get("sub") or "", payload.get("sid") or ""
+    if not isinstance(sub, str) or not isinstance(sid, str) or not (sub or sid):
+        raise TokenInvalid("logout token names neither sid nor sub")
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        raise TokenInvalid("logout token without jti")
+    return LogoutRequest(sub=sub, sid=sid, jti=jti, issued_at=iat)
 
 
 def _roles(claims: dict, application: str) -> list:
@@ -171,7 +223,8 @@ class RelyingParty:
         if require_admin and "admin" not in roles:
             raise AccessDenied(f"principal is not an administrator of {self.client_id}", principal_id=pid,
                                username=username)
-        return ApplicationGrant(self.client_id, pid, sub, username, tuple(sorted(set(roles))), claims["exp"])
+        sid = claims.get("sid") if isinstance(claims.get("sid"), str) else ""
+        return ApplicationGrant(self.client_id, pid, sub, username, tuple(sorted(set(roles))), claims["exp"], sid)
 
     def authorize_login(self, id_token: str, *, nonce: str, keys, access_token: str | None = None,
                         require_admin: bool = False, now: float | None = None) -> ApplicationGrant:
@@ -194,3 +247,8 @@ class RelyingParty:
         claims = verify_jwt(access_token, keys=keys, issuer=self.issuer, audience=self.client_id, now=now,
                             leeway=self.leeway, typ="Bearer")
         return self._grant(claims, require_admin)
+
+    def logout_request(self, logout_token: str, *, keys, now: float | None = None) -> LogoutRequest:
+        """Back-channel logout token addressed to this client (``verify_logout_token``)."""
+        return verify_logout_token(logout_token, keys=keys, issuer=self.issuer, audience=self.client_id, now=now,
+                                   leeway=self.leeway)

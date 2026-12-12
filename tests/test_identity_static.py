@@ -426,3 +426,46 @@ class RelyingPartyDecisions(JwtVerifier):
             self.rp().authorize_bearer(self.access_token(resource_access={}), keys=self.keys, now=1_000_100)
         with self.assertRaises(oidc_rp.TokenInvalid):
             self.rp().authorize_bearer(self.id_token(), keys=self.keys, now=1_000_100)
+
+
+class BackChannelLogout(RelyingPartyDecisions):
+    """DEP-1: clients/oidc_rp.verify_logout_token (OIDC Back-Channel Logout 1.0, section 2.6)."""
+    EVENT = {"http://schemas.openid.net/event/backchannel-logout": {}}
+
+    def logout_token(self, **kw):
+        c = {"iss": self.ISS, "aud": "spark-chat-test", "sub": "s", "sid": "sid-1", "iat": 1_000_000,
+             "jti": "j1", "typ": "Logout", "events": self.EVENT}
+        c.update(kw)
+        return self.sign({k: v for k, v in c.items() if v is not None})
+
+    def test_grant_records_sid(self):
+        self.assertEqual(self.login(self.id_token(sid="sid-1")).sid, "sid-1")
+        self.assertEqual(self.login(self.id_token()).sid, "")
+
+    def test_valid_logout_token(self):
+        req = self.rp().logout_request(self.logout_token(), keys=self.keys, now=1_000_100)
+        self.assertEqual((req.sub, req.sid, req.jti), ("s", "sid-1", "j1"))
+        only_sub = self.rp().logout_request(self.logout_token(sid=None), keys=self.keys, now=1_000_100)
+        self.assertEqual(only_sub.sid, "")
+        with_exp = self.rp().logout_request(self.logout_token(exp=1_000_300), keys=self.keys, now=1_000_100)
+        self.assertEqual(with_exp.sub, "s")
+
+    def test_logout_token_rejections(self):
+        cases = {
+            "ID token": self.id_token(),
+            "access token": self.access_token(),
+            "no events": self.logout_token(events=None),
+            "other event": self.logout_token(events={"urn:other": {}}),
+            "nonce present": self.logout_token(nonce="n1"),
+            "neither sid nor sub": self.logout_token(sid=None, sub=None),
+            "no jti": self.logout_token(jti=None),
+            "other audience": self.logout_token(aud="jupyterhub-test"),
+            "other issuer": self.logout_token(iss="http://evil/realms/research"),
+            "too old": self.logout_token(iat=999_000),
+            "future": self.logout_token(iat=1_000_500),
+            "expired": self.logout_token(exp=1_000_050),
+            "wrong typ": self.logout_token(typ="Bearer"),
+        }
+        for label, tok in cases.items():
+            with self.assertRaises(oidc_rp.TokenInvalid, msg=label):
+                self.rp().logout_request(tok, keys=self.keys, now=1_000_100)
